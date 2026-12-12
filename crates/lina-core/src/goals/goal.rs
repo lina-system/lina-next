@@ -47,6 +47,7 @@ const AREA: &str = "UPDATE goals.goals SET area = $2, changed_at = now(), wake_t
 const RETRO: &str = "INSERT INTO goals.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
 const CURRENT_AREA: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
+const KEPT_AREA: &str = "SELECT area FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 const WAKE: &str = "UPDATE goals.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1 WHERE goal_id = $1 AND state = 'open'";
 const FOLDERS: &str = "SELECT goal_id, title, area, floor(extract(epoch FROM created_at))::bigint, state = 'done' FROM goals.goals";
 const LINE_SET: &str = "WITH g AS (UPDATE goals.goals SET line = $2 WHERE goal_id = $1 RETURNING 'goal' AS kind, goal_id),
@@ -206,6 +207,16 @@ pub enum AreaSet {
     Unknown,
     NotOpen,
     Invalid,
+}
+
+/// The area of a goal this agent keeps, `None` inside when the goal has none yet. `None` when the agent keeps no such
+/// goal.
+pub async fn goal_area_kept(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    agent: &str,
+) -> Result<Option<Option<String>>, StoreError> {
+    query_opt_col(tx, KEPT_AREA, &[&goal.0, &agent]).await
 }
 
 pub async fn goal_area_by_person(

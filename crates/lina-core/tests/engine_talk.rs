@@ -20,6 +20,8 @@ use harness::*;
 mod act_grant;
 #[path = "talk/agent_first.rs"]
 mod agent_first;
+#[path = "talk/approval_retry.rs"]
+mod approval_retry;
 #[path = "talk/asked_again.rs"]
 mod asked_again;
 #[path = "talk/awaiting.rs"]

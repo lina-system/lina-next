@@ -73,3 +73,18 @@ pub(super) async fn empty_store() -> String {
     tokio::spawn(async move { axum::serve(listener, router).await });
     address
 }
+
+/// A view to seed the Desk with (lina#26): a queue that starts empty.
+pub(super) fn queue() -> serde_json::Value {
+    serde_json::json!({
+        "title": "Review queue",
+        "sources": {"items": {"kind": "records", "fields": {
+            "title": {"type": "text"},
+            "state": {"type": "choice", "options": [{"value": "waiting", "label": "Waiting"}, {"value": "reviewed", "label": "Reviewed"}]}}}},
+        "layout": [
+            {"id": "new_item", "kind": "input", "source": "items", "fields": [{"key": "title", "label": "What to review"}]},
+            {"id": "queue", "label": "Queue", "kind": "collection", "source": "items", "fields": [{"key": "title", "label": "Item"}, {"key": "state", "label": "State"}]},
+            {"id": "by_state", "kind": "status", "of": "queue", "source": "items", "key": "state", "filter": true}],
+        "actions": {"items": ["add", "set", "remove"]}
+    })
+}

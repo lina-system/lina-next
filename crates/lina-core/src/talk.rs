@@ -277,7 +277,7 @@ impl<'a> Said<'a> {
 }
 
 pub(crate) fn pointing(item: Option<Uuid>) -> Option<Value> {
-    item.map(|item| json!({"ref": Pointer { kind: PointerKind::Item, id: item.to_string() }}))
+    item.map(|item| json!({"ref": Pointer::to(PointerKind::Item, item.to_string())}))
 }
 
 pub(crate) async fn queue_turn(

@@ -96,7 +96,7 @@ fn forge_error(context: &str, message: &str, error: &dyn Display) -> Refusal {
     Refusal::new(StatusCode::BAD_GATEWAY, "forge_error", message)
 }
 
-fn refused(error: ForgeError) -> Refusal {
+pub(super) fn refused(error: ForgeError) -> Refusal {
     match error {
         ForgeError::Missing => {
             Refusal::not_found("unknown_file", "the repository has no such file or version")
@@ -114,7 +114,7 @@ fn refused(error: ForgeError) -> Refusal {
     }
 }
 
-fn forge(app: &App) -> Result<&Git, Refusal> {
+pub(super) fn forge(app: &App) -> Result<&Git, Refusal> {
     app.services.forge.as_deref().ok_or_else(|| {
         forge_error(
             "the Desk's forge",
@@ -142,7 +142,7 @@ fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
         .ok_or_else(|| Refusal::bad_request("invalid_commit", "a commit is 40 or 64 hex digits"))
 }
 
-async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
+pub(super) async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
     app.shared(async |tx| goals::area_repos(tx).await).await
 }
 

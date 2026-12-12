@@ -94,7 +94,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let mut res = ctx.tx(async |tx| open(tx, &ctx, &arguments, due, hold.as_ref()).await).await;
             if let Some(Value::String(card)) = res.as_object_mut().and_then(|m| m.remove("card")) {
                 let id = res["todo"].as_str().unwrap_or_default().to_owned();
-                talk::pointed(&ctx.frames, card, Pointer { kind: PointerKind::Item, id }, "", None);
+                talk::pointed(&ctx.frames, card, Pointer::to(PointerKind::Item, id), "", None);
             }
             Ok(res)
         },

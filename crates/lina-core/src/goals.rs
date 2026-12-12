@@ -14,6 +14,7 @@ macro_rules! str_enum {
 }
 
 mod artifact;
+pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
 mod goal;
@@ -42,14 +43,14 @@ use crate::store::{StoreError, Transaction};
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
-    artifacts_after,
+    artifacts_after, result_keepers,
 };
 pub use drive::{go_ahead, show_held};
 pub use end::admit as ends;
 pub use goal::{
     AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
-    goal_area_by_person, goal_done, goal_done_by_person, goal_folders, goal_open, goal_rename,
-    goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
+    goal_area_by_person, goal_area_kept, goal_done, goal_done_by_person, goal_folders, goal_open,
+    goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
 pub use read::{

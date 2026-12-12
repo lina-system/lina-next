@@ -15,7 +15,7 @@ Run the steps in this order.
 
 1. **Cold read.** Call `skill_view` with "shower" for a fresh reader's comprehension and handoff check.
 2. **Truth.** Call `skill_view` with "factchk" for claims grounded in reality, and call it separately with "mandela" for an eval, metric, or experiment. Skip this step when the artifact has neither kind of content.
-3. **Consistency.** Call `skill_view` with "ssotize" to audit the repository for anything the change duplicated or contradicted. Execute its consolidation plan only after approval.
+3. **Consistency.** Call `skill_view` with "ssotize" to audit the repository for anything the change duplicated or contradicted. Its plan goes back like any finding, and the author session carries out what its step 7 allows.
 4. **Portability.** Call `skill_view` with "detool" only when the artifact claims portability, tool-neutrality, stack-agnostic durability, or cross-agent reuse. Skip it for provenance, operational notes, runbooks aimed at a specific tool, and anything making no such claim.
 5. **Tidy.** Call `skill_view` with "re0" on the changed docs so they read as a clean v0 with no traces of patching.
 6. **Apply and hand over.** You return the findings to the author session, which applies each one or defers it with a reason, then hands the artifact over.
@@ -28,7 +28,7 @@ Run the steps in this order.
 - State every skip with its reason.
 - Stop at the artifact: never touch version control and never commit.
 - Call only model-invoked skills. A user-invoked skill is one its host keeps out of the model's reach (a `disable-model-invocation` frontmatter flag, for one); only a human can fire it, so `sip` never calls one.
-- The only approval gate is `ssotize`'s consolidation plan in step 3.
+- The only approval gate is what `ssotize` leaves to the person in step 3.
 
 ## Verification
 

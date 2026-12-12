@@ -1698,7 +1698,10 @@ const drivers = {
       const [first, second, third] = [await row("c-ask-1"), await row("c-ask-2"), await row("c-ask-3")];
       check(first.todo.answer === "가족만" && second.todo.answer.startsWith("![바다](") && third.state === "waiting" && (await card("c-ask-3").getByRole("group").count()) === 1, `answers ${first.todo.answer}, ${second.todo.answer.slice(0, 12)}…, c-ask-3 ${third.state}`);
       check(one.folded && two.folded && two.text.endsWith(" · 바다"), `the cards read ${one.text} and ${two.text}`);
-      return `${one.text} / ${two.text}; c-ask-3 still open`;
+      const options = card("c-ask-3").getByRole("group").getByRole("button");
+      check(await options.count() === 2 && await options.first().isEnabled() && await options.last().isEnabled(), "the question without a recommendation lost its options");
+      check(await page.getByRole("button", { name: "나머지는 추천대로" }).count() === 0, "the bulk button remains after the answers");
+      return `${one.text} / ${two.text}. Both options on c-ask-3 stay enabled. No bulk button remains.`;
     });
   },
 

@@ -5,6 +5,10 @@ import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
 import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
+import type { AccessCan } from "../views/access-model";
+import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../views/view-model";
+import { SyntheticAccess } from "./synthetic-access";
+import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "./synthetic-views";
 import { layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
 
@@ -77,6 +81,7 @@ function syntheticPdf(line: string): string {
   return `${pdf}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
 }
 
+const VIEW_FILES: ReadonlySet<string> = new Set(Object.values(VIEW_EXAMPLES).flatMap((d) => Object.values(d.sources).flatMap((s) => (s.kind === "files" ? s.files.map((f) => `${f.repo}/${f.path}`) : []))));
 const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>> = {
   "home/list.md": ["text/markdown", "- 우유\n- 전구\n"],
   "studio/notes/plan.md": ["text/markdown", "# 녹음 계획\n\n- 드럼 먼저\n- 보컬은 마지막\n\n| 곡 | 테이크 |\n| --- | ---: |\n| 첫 곡 | 3 |\n| 둘째 곡 | 5 |\n"],
@@ -281,12 +286,23 @@ export class SyntheticSource implements Source {
 
   async deskFile(repo: string, path: string): Promise<DeskFile> {
     const key = `${repo}/${path}`;
-    if (key === "studio/media/session.wav") return { ok: true, kind: "large", size: 734003200, url: null };
+    if (key === "studio/media/session.wav" || VIEW_FILES.has(key)) return { ok: true, kind: "large", size: 734003200, url: null };
     const found = DESK_TEXTS[key];
     if (!found) return { ok: false, status: 404 };
     const blob = new Blob([found[1]], { type: found[0] });
     return { ok: true, kind: "bytes", size: blob.size, blob };
   }
+
+  /** The views of the shared #26 examples, with the data the contract's own GET example shows. */
+  readonly viewCore = new SyntheticViews().put(VIEW_EXAMPLES.queue).put(VIEW_EXAMPLES.compare, VIEW_EXAMPLE_DATA);
+  async views(): Promise<ViewList> { return { ok: true, views: this.viewCore.list() }; }
+  openView = (id: string) => this.viewCore.open(id);
+  editView = (edit: ViewEdit) => this.viewCore.edit(edit);
+  /** Allowances of the files the two example views name; the views' own agent holds what the core made for it. */
+  readonly accessCore = new SyntheticAccess(Object.values(VIEW_EXAMPLES).flatMap((d) => sourceFiles(d).map((s) => s.file)));
+  deskAccess = (file: DeskRef) => this.accessCore.access(file);
+  allowAccess = (file: DeskRef, shown: string, agent: string, can: AccessCan) => this.accessCore.allow(file, shown, agent, can);
+  revokeAccess = (file: DeskRef, agent: string) => this.accessCore.revoke(file, agent);
 
   async runFile(run: string, name: string): Promise<DeskFile> {
     const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
@@ -341,7 +357,8 @@ export class SyntheticSource implements Source {
       if (!text && row.todo.options.length) return fail(400, "text must not be empty");
       closing.push([row, text]);
     } else {
-      const open = this.scene.rows.filter((e): e is TodoItem => e.kind === "todo" && (e.on_person || (e.todo.went_ahead && e.state !== "done")) && e.goal_id !== null && e.goal_id === row.goal_id && !!e.todo.recommend);
+      const open = this.scene.rows.filter((e): e is TodoItem => e.kind === "todo" && e.goal_id !== null && e.goal_id === row.goal_id
+        && !closedItem(e) && (e.on_person || e.todo.went_ahead) && !e.todo.approval && !e.todo.judgement && !!e.todo.recommend);
       if (!open.includes(row)) return fail(400, `${id} recommends nothing`);
       closing.push(...open.map((e): [TodoItem, string] => [e, e.todo.recommend ?? ""]));
     }

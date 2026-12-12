@@ -144,3 +144,135 @@ async fn the_watcher_counts_a_goal_held_at_the_ceiling() {
         "{note}"
     );
 }
+
+#[tokio::test]
+async fn only_the_watcher_corrects_an_area_decision_once_without_asking() {
+    const AREA: &str = "Print";
+    const OWNER: &str = "The only output format is PDF.";
+    const BEFORE: &str = "The only output format is PNG.";
+    let (db, s) = store_agents("watch_area", &["alpha", "beta", "gamma"]).await;
+    db.lina_core(&["person", "set", "--watch-agent", "alpha"]);
+    let (goal, conv, _) = open_goal(&s, "beta", "Print a map", "Make a map", &[]).await;
+    let (inbox, _, _) = open_goal(&s, "beta", "A card", "Make a card", &[]).await;
+    let (aligned, _, _) = open_goal(&s, "beta", "Chart", "Make a chart", &[]).await;
+    let insert = "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, ts)
+        VALUES ('beta:rule', 'agent', 'beta', $1, 'user', 'owner', 'agent', $2, 'x', now()),
+               ('beta:private', 'agent', 'beta', $1, 'user', 'owner', 'agent', $3, 'y', now())";
+    squery(&s, "beta", insert, &[&conv.to_string(), &OWNER, &PRIVATE]).await;
+    let path = format!("areas/area-{}.md", sha256_hex(AREA.as_bytes()));
+    let page = json!([{
+        "slug": "arbitrary", "path": path, "type": "concept", "title": AREA,
+        "compiled": "", "sha256": "a".repeat(64), "lines": [
+            {"at":"2026-01-01", "grade":"owner", "ref":"msg:beta:rule", "text":OWNER},
+            {"at":"2026-01-02", "grade":"agent", "ref":"msg:beta:rule", "text":BEFORE},
+            {"at":"2026-01-02", "grade":"owner", "text":"The only scale is small."}
+        ]
+    }]);
+    shared(&s, async |tx| {
+        tx.execute("SELECT memory.index('synthetic', $1)", &[&page])
+            .await?;
+        assert!(goals::goal_area(tx, goal, AREA).await?);
+        assert!(goals::goal_area(tx, aligned, AREA).await?);
+        Ok(())
+    })
+    .await;
+    let add = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, tier) VALUES ($1, 'beta', $2, $3, 2) RETURNING decision_id";
+    let _: i64 = q1(&s, add, &[&inbox.0, &BEFORE, &"agent"]).await;
+    let _: i64 = q1(&s, add, &[&aligned.0, &OWNER, &"agent"]).await;
+    let _: i64 = q1(&s, add, &[&aligned.0, &BEFORE, &"person"]).await;
+    let before: i64 = q1(&s, add, &[&goal.0, &BEFORE, &"agent"]).await;
+    let _: i64 = q1(&s, add, &[&goal.0, &"The only scale is large.", &"agent"]).await;
+    let lines = "SELECT jsonb_agg(l ORDER BY line_id) FROM memory.lines l";
+    let original: Value = q1(&s, lines, &[]).await;
+    let m = keyed(vec![
+        ("app", text("OK")),
+        ("app", text("OK")),
+        ("app", text("OK")),
+        ("app", text("OK")),
+    ]);
+    let core = Core::start(&db, &m);
+    let original_goal = item(&core, goal.0).await["goal"].clone();
+    let unchanged = item(&core, inbox.0).await["goal"].clone();
+    let matches = item(&core, aligned.0).await["goal"].clone();
+    let count = "SELECT count(*) FROM goals.decisions";
+    talk_agent(&core, "gamma", "Check").await;
+    assert_eq!(q1::<i64>(&s, count, &[]).await, 5);
+    talk(&core, "Check").await;
+    assert_eq!(q1::<i64>(&s, count, &[]).await, 6, "one correction");
+    talk(&core, "Check again").await;
+    assert_eq!(q1::<i64>(&s, count, &[]).await, 6);
+    let corrected = &item(&core, goal.0).await["goal"];
+    assert_eq!(
+        corrected["decided"],
+        json!([OWNER, "The only scale is large."])
+    );
+    assert_eq!(
+        corrected["decisions"][2],
+        json!({"sentence": OWNER, "data": null, "origin":"agent", "tier":null})
+    );
+    let (handle, data): (i64, Value) = row2(&s,
+        "SELECT decision_id, data FROM goals.decisions WHERE goal_id = $1 AND data IS NOT NULL AND why IS NULL",
+        &[&goal.0]).await;
+    assert_eq!(
+        data,
+        json!({"area_correction":{"undo":before, "path":path, "line":original[0]["line_id"]}})
+    );
+    db.lina_core(&["person", "set", "--watch-agent", "gamma"]);
+    assert!(
+        !scoped(&s, "alpha", async |tx| goals::drift::undo(tx, goal, handle)
+            .await)
+        .await
+    );
+    db.lina_core(&["person", "set", "--watch-agent", "alpha"]);
+    scoped(&s, "alpha", async |tx| {
+        assert!(!goals::drift::undo(tx, inbox, handle).await?);
+        assert!(goals::drift::undo(tx, goal, handle).await?);
+        assert!(!goals::drift::undo(tx, goal, handle).await?);
+        Ok(())
+    })
+    .await;
+    talk(&core, "Check after undo").await;
+    let restored = &item(&core, goal.0).await["goal"];
+    assert_eq!(restored["decided"], original_goal["decided"]);
+    let history = restored["decisions"].as_array().unwrap();
+    assert_eq!(history.len(), 4);
+    assert_eq!(
+        &history[..2],
+        original_goal["decisions"].as_array().unwrap()
+    );
+    assert_eq!(history[2], corrected["decisions"][2]);
+    assert_eq!(
+        history[3]["sentence"],
+        format!("Restored decision {before}")
+    );
+    assert!(history[3]["data"].is_null());
+    assert_eq!(item(&core, inbox.0).await["goal"], unchanged);
+    assert_eq!(item(&core, aligned.0).await["goal"], matches);
+    assert_eq!(q1::<Value>(&s, lines, &[]).await, original);
+    assert_eq!(
+        q1::<i64>(&s, "SELECT count(*) FROM goals.todos", &[]).await,
+        0
+    );
+    assert_eq!(
+        sq1::<i64>(&s, "beta", "SELECT count(*) FROM talk.messages", &[]).await,
+        2
+    );
+    assert_eq!(
+        sq1::<i64>(&s, "beta", "SELECT count(*) FROM talk.notices", &[]).await,
+        0
+    );
+    shared(&s, async |tx| {
+        tx.execute("SELECT memory.index('withdrawn', '[]'::jsonb)", &[])
+            .await?;
+        Ok(())
+    })
+    .await;
+    let withdrawn = &item(&core, goal.0).await["goal"];
+    assert!(!withdrawn.to_string().contains(OWNER));
+    assert_eq!(withdrawn["decided"], original_goal["decided"]);
+    assert_eq!(m.requests().len(), 4);
+    for req in m.requests() {
+        let body = req.body.to_string();
+        assert!(!body.contains(PRIVATE) && !body.contains(OWNER) && !body.contains(BEFORE));
+    }
+}

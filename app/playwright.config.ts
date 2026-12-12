@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
-const port = 4173;
+// Another checkout may hold the default port; LINA_PREVIEW_PORT moves this run elsewhere.
+const port = Number(process.env.LINA_PREVIEW_PORT ?? 4173);
 
 export default defineConfig({
   testDir: "tests",
@@ -45,12 +46,12 @@ export default defineConfig({
     // The chat itself, sending and switching agents included, also runs in WebKit, the engine of the owner's phone (lina#753).
     {
       name: "wide-webkit",
-      testMatch: /talk-chat\.spec\.ts/,
+      testMatch: /(talk-chat|views)\.spec\.ts/,
       use: { browserName: "webkit", viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "light" },
     },
     {
       name: "phone-webkit",
-      testMatch: /talk-chat\.spec\.ts/,
+      testMatch: /(talk-chat|views)\.spec\.ts/,
       use: { browserName: "webkit", viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: "light", hasTouch: true, isMobile: true },
     },
   ],

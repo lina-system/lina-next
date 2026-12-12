@@ -345,15 +345,11 @@ async fn a_tool_that_breaks_while_a_run_is_on_it_lets_the_run_end_and_shows_in_t
     assert_eq!(h.run_state(running).await, "running");
 
     fs::write(&finish, "").unwrap();
-    let (state, exit_code) = eventually("the run did not end", async || {
-        let (state, _, exit_code, ..) = super::run_info(&h.store, running).await;
-        (state != "running").then_some((state, exit_code))
-    })
-    .await;
+    let (_, exit_code, result, _) = h.reaches(running, "unverified").await;
+    assert_eq!(exit_code, Some(0));
     assert_eq!(
-        (matches!(state.as_str(), "checking" | "proven"), exit_code),
-        (true, Some(0)),
-        "the run ended {state}"
+        result.as_deref(),
+        Some("result: done\nstands: The work is done.\nnext: Nothing.\n")
     );
     h.polls(machine, 2).await;
     assert_eq!(h.run_state(held).await, "queued");

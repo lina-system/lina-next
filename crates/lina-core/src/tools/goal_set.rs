@@ -25,6 +25,12 @@ const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still pl
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state NOT IN ('proven', 'accepted', 'rejected', 'cancelled')
     ORDER BY 1, 2";
+const VERIFIED_RUN_IN_GOAL_TREE: &str = "WITH RECURSIVE completed(task_id) AS (
+        SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND state = 'done'
+        UNION ALL
+        SELECT t.task_id FROM completed c JOIN goals.goals g ON g.task_id = c.task_id
+        JOIN goals.tasks t ON t.goal_id = g.goal_id WHERE g.state = 'done' AND t.state = 'done')
+    SELECT FROM completed JOIN goals.runs USING (task_id) WHERE state IN ('proven', 'accepted') LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -55,7 +61,7 @@ fn state_refusal<T>(goal: &Goal) -> Result<T, ToolErr> {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "goal_set",
-        "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and cancels its runs on the way, open resumes a stopped goal, done ends it when every task is done or dropped and every run has a verdict. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
+        "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and cancels its runs on the way, open resumes a stopped goal, done requires at least one proven or accepted run, every task done or dropped and every run decided. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
         obj!({
             "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
             "title": {"type": "string", "description": "The goal's new title. The earlier title stays."},
@@ -101,6 +107,12 @@ async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
         left.join("; ")
     );
     ensure!(left.is_empty(), msg);
+    ensure!(
+        tx.query_opt(VERIFIED_RUN_IN_GOAL_TREE, &[&goal.id.0])
+            .await?
+            .is_some(),
+        "The goal has no proven or accepted run. Complete and verify at least one task first."
+    );
     Ok(())
 }
 

@@ -360,7 +360,23 @@ impl Git {
         author: &Author,
         message: &str,
     ) -> Result<(String, String), ForgeError> {
-        let _writes = self.lock().await;
+        let writes = self.lock().await;
+        self.replace_held(&writes, repo, path, bytes, was, author, message)
+            .await
+    }
+
+    /// [`Git::replace`] for a writer that holds the lock already, so that what it checked first still holds.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn replace_held(
+        &self,
+        _writes: &Writes<'_>,
+        repo: &str,
+        path: &str,
+        bytes: Vec<u8>,
+        was: Option<&str>,
+        author: &Author,
+        message: &str,
+    ) -> Result<(String, String), ForgeError> {
         let files = [(path.to_owned(), bytes)];
         let (commit, version) = self
             .write(
@@ -794,6 +810,91 @@ async fn outside_pointers(
     }
     lines.retain(|h| !small.get(&h.path).is_some_and(|o| pointers.contains(o)));
     Ok(lines)
+}
+
+/// A file at the head of its repository.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub path: String,
+    pub bytes: Vec<u8>,
+    /// The version of the bytes, as [`Git::read_version`] names it.
+    pub version: String,
+    /// The commit that put the file at its path, as [`Git::born`] names it.
+    pub born: String,
+}
+
+/// The newest commit that added a file at `path`, empty when none did.
+async fn added(dir: &Path, path: &str) -> Result<String, ForgeError> {
+    let log = ["log", "-1", "--diff-filter=A", "--format=%H", "--", path];
+    line(dir, &log).await
+}
+
+impl Git {
+    /// The commit that put the file at this path: the newest one that added it. `None` when the path holds no file
+    /// now. A file removed and made again at the same path, and a file moved to another path, have another one.
+    pub async fn born(&self, repo: &str, path: &str) -> Result<Option<String>, ForgeError> {
+        let (_s, dir, head) = match self.open_clone(repo, NO_CONTENTS).await {
+            Err(error) if repository_absent(&error) => return Ok(None),
+            opened => opened?,
+        };
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        if line(&dir, &["ls-tree", "--name-only", &head, "--", path])
+            .await?
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        let commit = added(&dir, path).await?;
+        Ok((!commit.is_empty()).then_some(commit))
+    }
+
+    /// The files at the head that `wanted` picks by path, each read with its version and the commit that put it
+    /// there from one state of the repository, so the three belong together. None when there is no repository yet.
+    async fn keep(
+        &self,
+        repo: &str,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Kept>, ForgeError> {
+        let (_s, dir, head) = match self.open_clone(repo, NO_CONTENTS).await {
+            Err(error) if repository_absent(&error) => return Ok(Vec::new()),
+            opened => opened?,
+        };
+        let Some(head) = head else {
+            return Ok(Vec::new());
+        };
+        let tree = git(&dir, &["ls-tree", "-r", "-z", &head]).await?;
+        let mut kept = Vec::new();
+        for (mode, _, version, _, path) in parse_ls_tree(&tree) {
+            // Mode `100` skips symlinks (`120`) and submodules (`160`).
+            if !mode.starts_with("100") || !wanted(&path) {
+                continue;
+            }
+            let born = added(&dir, &path).await?;
+            if born.is_empty() {
+                continue;
+            }
+            let bytes = git(&dir, &["cat-file", "blob", &version]).await?;
+            kept.push(Kept {
+                path,
+                bytes,
+                version,
+                born,
+            });
+        }
+        Ok(kept)
+    }
+
+    /// The file at `path` as it is at the head, `None` when the path holds no file.
+    pub async fn kept(&self, repo: &str, path: &str) -> Result<Option<Kept>, ForgeError> {
+        Ok(self.keep(repo, |p| p == path).await?.pop())
+    }
+
+    /// Every file at the head whose path ends with `suffix`.
+    pub async fn kept_ending(&self, repo: &str, suffix: &str) -> Result<Vec<Kept>, ForgeError> {
+        self.keep(repo, |p| p.ends_with(suffix)).await
+    }
 }
 
 impl Forge for Git {

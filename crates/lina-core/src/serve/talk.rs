@@ -139,6 +139,10 @@ fn refusal(refused: Refused) -> Refusal {
                 POINTER_LIMIT / 1024 / 1024
             ),
         ),
+        Refused::InvalidReference => Refusal::bad_request(
+            "invalid_reference",
+            "a reference to a view names it by its id, view_ and twelve hex digits",
+        ),
         Refused::InvalidForwarded => Refusal::bad_request(
             "invalid_forwarded",
             "each forwarded part names where it came from, and its date, when it has one, is RFC 3339",
@@ -242,6 +246,14 @@ async fn said(
              screen_capture, file or reference",
         )
     })?;
+    // A goal's session has no tool for views: a view is named to the agent it belongs to, in its own conversation.
+    let names_view = |part: &Sent| matches!(part, Sent::Reference { kind, .. } if *kind == references::Kind::View);
+    if target.item.is_some() && request.parts.iter().any(names_view) {
+        return Err(Refusal::bad_request(
+            "view_in_item_talk",
+            "a view is named in its agent's own conversation, not in an item's",
+        ));
+    }
     // Before the input is taken, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
     let (workdir, window) = talk::workspace(&app.services.store, &agent)

@@ -36,6 +36,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/desk/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Who may read or edit one Desk file now (lina#26). The answer names agents and what each may do, and nothing of their conversations or memory. */
+        get: operations["getDeskAccess"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/access/allow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The owner allows one agent one file, from an owner device. Code file_replaced (409): another file is at the path than the one the request names, and nothing is allowed. Codes unknown_repo, unknown_file, unknown_agent (404), invalid_access (400). */
+        post: operations["allowDeskAccess"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/access/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The owner takes back what an agent was allowed at a path, from an owner device. What an agent reads as the keeper of a goal is no allowance and stays. */
+        post: operations["revokeDeskAccess"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/pair": {
         parameters: {
             query?: never;
@@ -97,6 +148,60 @@ export interface components {
         };
         ConnectionsView: {
             connections: components["schemas"]["Connection"][];
+        };
+        DeskAccess: {
+            agents: {
+                agent: string;
+                /**
+                 * @description owner: allowed from an owner device. core: a file the core made for a view of this agent. goal: the file is a result of a goal this agent keeps, which is no allowance and is not taken back here.
+                 * @enum {string}
+                 */
+                by: "owner" | "core" | "goal";
+                /**
+                 * @description edit includes read.
+                 * @enum {string}
+                 */
+                can: "read" | "edit";
+                /** @description Seconds since the epoch. Null for goal. */
+                granted_at: number | null;
+            }[];
+            /** @description Names the file that is at the path now, whatever its content. Another file that takes the path has another. Send it back with an allowance. */
+            file: string;
+            path: string;
+            repo: string;
+        };
+        DeskAllow: {
+            agent: string;
+            /** @enum {string} */
+            can: "read" | "edit";
+            /** @description The file the screen showed, as GET /desk/access named it. */
+            file: string;
+            path: string;
+            /** @description The inbox or an area. */
+            repo: string;
+        };
+        DeskAllowed: {
+            agent: string;
+            /** @enum {string} */
+            can: "read" | "edit";
+        };
+        DeskFileReplaced: {
+            error: {
+                /** @enum {string} */
+                code: "file_replaced";
+                message: string;
+            };
+            /** @description The file that is at the path now. */
+            file: string;
+        };
+        DeskRevoke: {
+            agent: string;
+            path: string;
+            repo: string;
+        };
+        DeskRevoked: {
+            /** @description False when the agent was allowed nothing there. */
+            revoked: boolean;
         };
         Error: {
             error: {
@@ -235,6 +340,97 @@ export interface operations {
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getDeskAccess: {
+        parameters: {
+            query: {
+                path: string;
+                repo: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskAccess"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ErrorResponse"];
+        };
+    };
+    allowDeskAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeskAllow"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskAllowed"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskFileReplaced"];
+                };
+            };
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ErrorResponse"];
+        };
+    };
+    revokeDeskAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeskRevoke"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskRevoked"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
         };
     };
     pair: {

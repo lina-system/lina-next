@@ -49,6 +49,17 @@ async fn queued_task(
     .await
 }
 
+async fn queued_files(h: &Harness, brief: &str, files: &[&str]) -> (TaskId, RunId) {
+    let done_when = json!({"nonempty_files": files}).to_string();
+    let opts = TaskOpts {
+        brief,
+        done_when: &done_when,
+        ..Default::default()
+    };
+    let (_, task, run) = h.queue_one("ship", opts).await;
+    (task, run)
+}
+
 fn other() -> TaskKind {
     TaskKind::Other { doer: None }
 }
@@ -497,7 +508,7 @@ async fn a_slow_end_report_holds_back_no_poll_and_an_ended_tool_leaves_nothing_r
 async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
     const BUSY: &str = "echo $$ > ../tool.pid\nsleep 8\necho notes > notes.md\nprintf 'result: done\\nstands: It is written.\\nnext: Read the notes.\\nartifacts: notes.md\\n\\nSee the file.\\n' > RESULT.md\n";
     let h = Harness::with_args("runner_note", &["--lease", LEASE]).await;
-    let (_, task, run_id) = queued_task(&h, other(), BUSY).await;
+    let (task, run_id) = queued_files(&h, BUSY, &["notes.md"]).await;
     let (_, token) = h.join("noted").await;
     let _runner = h.runner("machine", &token, 1, &[]);
     let folder = h.task_dir("machine", task);
@@ -559,7 +570,7 @@ async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
 async fn a_runner_uploads_the_files_its_run_result_names_before_the_end_report() {
     const WITH_FILES: &str = "mkdir out; echo notes > notes.md; echo '1,2' > out/data.csv\nprintf 'result: done\\nstands: It is written.\\nnext: Read the notes.\\nartifacts: notes.md, out/data.csv\\n\\nSee the files.\\n' > RESULT.md\n";
     let h = Harness::with_args("runner_artifacts", &["--lease", LEASE]).await;
-    let (_, task, run_id) = queued_task(&h, other(), WITH_FILES).await;
+    let (task, run_id) = queued_files(&h, WITH_FILES, &["notes.md", "out/data.csv"]).await;
     let (_, token) = h.join("uploader").await;
     let _runner = h.runner("machine", &token, 1, &[]);
 
@@ -591,7 +602,7 @@ async fn resumed(
     (String, Option<i32>, Option<String>, Option<String>),
 ) {
     let h = Harness::with_args(name, &["--lease", LEASE]).await;
-    let (_, _, run_id) = queued_task(&h, other(), brief).await;
+    let (_, run_id) = queued_files(&h, brief, &["notes.md"]).await;
     let (_, token) = h.join(name).await;
     let _runner = h.runner("machine", &token, 1, &[]);
     let ended = h.reaches(run_id, state).await;
@@ -882,7 +893,7 @@ async fn an_unconfined_machine_runs_nothing_a_checkout_names() {
 async fn a_run_that_names_its_result_as_an_artifact_keeps_no_artifact_of_that_name() {
     const NAMING: &str = "echo notes > notes.md\nprintf 'result: done\\nstands: It is written.\\nnext: Read the notes.\\nartifacts: RESULT.md, notes.md\\n\\nSee the file.\\n' > RESULT.md\n";
     let h = Harness::with_args("runner_result_artifact", &["--lease", LEASE]).await;
-    let (_, _, run_id) = queued_task(&h, other(), NAMING).await;
+    let (_, run_id) = queued_files(&h, NAMING, &["notes.md"]).await;
     let (_, token) = h.join("namer").await;
     let _runner = h.runner("machine", &token, 1, &[]);
 

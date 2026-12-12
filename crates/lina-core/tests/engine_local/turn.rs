@@ -16,6 +16,9 @@ use super::{
     owner_client, scalar, skill_md, wait_until,
 };
 
+#[path = "turn/source_dates.rs"]
+mod source_dates;
+
 const CARD: &str = "This call did not run: it needs the person's yes.";
 const MISSING: &str = "does not exist";
 
@@ -363,6 +366,7 @@ fn arguments(tool: &str) -> Value {
         "todo_close" => json!({"todo": "no-such-todo", "answer": "done", "source": "the notes"}),
         "todo_open" => json!({"what": "Read the notes"}),
         "todo_prepare" => json!({"todo": "no-such-todo", "line": "The notes are read."}),
+        "view" => json!({"do": "guide"}),
         "work_list" => json!({}),
         other => panic!("no arguments for the host tool {other}: add a line for it"),
     }
@@ -514,6 +518,81 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     post(&core, &awaiting(&json!([command("c-4", push)]))).await;
     assert_eq!(c.answer("c-3")["verdict"], "allow");
     assert_card(&c.stand_in, "c-4");
+}
+
+#[tokio::test]
+async fn an_approval_survives_failed_writes_and_lets_only_one_racing_call_through() {
+    let c = TurnCtx::new("approval_race").await;
+    let ask = |id| command(id, "chmod 777 example");
+    c.post(&awaiting(&json!([
+        tool_call("occupied", "work_list", json!({})),
+        ask("original")
+    ])))
+    .await;
+    let card = &c.on_person().await[0];
+    let url = format!(
+        "{}/goals/items/{}/answer",
+        api(&c.core),
+        card["id"].as_str().unwrap()
+    );
+    let approve = || exchange(client().post(&url).json(&json!({"option": "approve"})));
+    c.owner
+        .batch_execute(
+            "ALTER TABLE permissions.call_grants ADD CONSTRAINT fail_answer CHECK (false)",
+        )
+        .await
+        .unwrap();
+    assert_eq!(approve().await.0, 500);
+    assert_eq!(c.on_person().await[0]["id"], card["id"]);
+    c.owner
+        .batch_execute(
+            "ALTER TABLE permissions.call_grants DROP CONSTRAINT fail_answer;
+             ALTER TABLE talk.tool_calls ADD CONSTRAINT fail_stage CHECK (call_id <> 'failed')",
+        )
+        .await
+        .unwrap();
+    c.stand_in.next(&[answer_frame("noted", None, "Noted.")]);
+    assert_eq!(approve().await.0, 200);
+    c.settled(2).await;
+    let mut reused = ask("reused");
+    reused["call"] = json!("occupied");
+    c.post(&awaiting(&json!([
+        reused,
+        ask("failed"),
+        answer_frame("retry", None, "Try again.")
+    ])))
+    .await;
+    assert_eq!(c.answer("reused")["verdict"], "block");
+    assert_eq!(c.answer("failed")["verdict"], "block");
+    assert!(c.on_person().await.is_empty());
+
+    c.owner
+        .batch_execute("BEGIN; LOCK TABLE permissions.call_grants IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let both = awaiting(&json!([ask("first"), ask("second")]));
+    tokio::join!(c.post(&both), async {
+        wait_until("both calls must be waiting for the grant", async || {
+            let waiting: i64 = c
+                .scalar(
+                    "SELECT count(DISTINCT pid) FROM pg_locks
+                     WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND relation = 'permissions.call_grants'::regclass AND NOT granted",
+                    &[],
+                )
+                .await;
+            (waiting == 2).then_some(())
+        })
+        .await;
+        c.owner.batch_execute("COMMIT").await.unwrap();
+    });
+    let (winner, other) = if c.answer("first")["verdict"] == "allow" {
+        ("first", "second")
+    } else {
+        ("second", "first")
+    };
+    assert_eq!(c.answer(winner)["verdict"], "allow");
+    c.assert_one_card(other).await;
 }
 
 #[tokio::test]

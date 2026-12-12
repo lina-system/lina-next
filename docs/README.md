@@ -6,7 +6,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Work, knowledge, and client contract
 
-- **Primary:** [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/storage.md](core/storage.md)
+- **Primary:** [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/storage.md](core/storage.md), [docs/core/views.md](core/views.md)
 - **Supplementary:** [docs/core/channels.md](core/channels.md), [docs/api/goals.yaml](api/goals.yaml), [docs/api/platform.yaml](api/platform.yaml)
 - Product loop across goals, Desk, Brain, Forge, automations, external channel ingestion, and proactive notices.
 

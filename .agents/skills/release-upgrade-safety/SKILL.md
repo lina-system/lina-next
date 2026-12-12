@@ -78,11 +78,12 @@ request's, never a live server):
 
 1. Clean install: the run's `Install` jobs pass (install.sh from the archives, a first answer, a second run changes
    nothing). Then join one node with `lina-node join` and see it in `GET /api/lina/nodes`.
-2. Upgrade straight from the last public release (`v0.0.1-alpha.1.1` before `v0.0.1-alpha.4`): install it, write
+2. Upgrade straight from the last public release (`v0.0.1-alpha.1.1` before `v0.0.1-alpha.5`): install it, write
    synthetic data (conversations, goals, a joined node), back up, upgrade to the candidate with the steps of
    [docs/install.md](../../../docs/install.md#upgrade) and compare `data report --before`. Then take the way back
    (restore the backup under the old release, which must answer again) and run the upgrade a second time.
-3. Run 1 and 2 again on the final candidate commit if anything merged after the first run.
+3. Run 1 and 2, and each milestone's exit check that the release notes name as `Done: <evidence>`, on the same
+   final candidate commit: if anything merges after a run, run it again on the new commit.
 
 A throwaway machine in a container usually mounts `/tmp` without the right to run programs: run `data read-back`
 there with `TMPDIR` set to a folder that allows it, or every agent fails with `no_hello`.

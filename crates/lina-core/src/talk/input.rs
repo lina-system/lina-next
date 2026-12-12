@@ -17,6 +17,7 @@ use crate::large_files::{
 };
 use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
+use crate::views;
 
 /// Shared budget for text parts, file names/media types, and reference targets, since all enter the model prompt as
 /// words.
@@ -101,6 +102,7 @@ pub enum Refused {
     ReferencesTooLarge { limit: usize },
     InvalidFile,
     InvalidForwarded,
+    InvalidReference,
     FileTooLarge,
     FileNotUploaded,
     LargeFilesOff,
@@ -333,6 +335,9 @@ impl Taken {
                 }
             }
             Sent::Reference { kind, target } => {
+                if kind == Kind::View && !views::valid_id(&target) {
+                    return Err(Refused::InvalidReference);
+                }
                 let sent = Reference::sent(kind, &target);
                 self.keep_reference(&sent);
                 self.refs.push(sent);

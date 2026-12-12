@@ -55,7 +55,7 @@ async fn start_handoff(
 
 #[tokio::test]
 async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() {
-    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": "RESULT.md names vendors.md", "kind": "other", "brief": "Write vendors.md.", "tool": "claude"}]});
+    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": r#"{"nonempty_files":["vendors.md"]}"#, "kind": "other", "brief": "Write vendors.md.", "tool": "claude"}]});
     let (beta_plan, gate) = held("plan", own);
     let line = "Five vendors are in vendors.md.";
     let res = "result: done\nstands: Five vendors are listed.\nnext: Pick one.\nartifacts: vendors.md\n\nSee the file.";

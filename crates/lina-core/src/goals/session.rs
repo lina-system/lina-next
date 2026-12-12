@@ -29,13 +29,13 @@ const OF_GOAL: &str =
 const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
 
 /// Goal reading, decisions (data fallback for own writes), open to-dos, run/wake counts, and opening message id.
-const RECORD: &str = "SELECT g.direction, s.reading, s.detail,
-        ARRAY(SELECT coalesce(d.sentence, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')' FROM goals.decisions d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
+const RECORD: &str = concat!("SELECT g.direction, s.reading, s.detail,
+        ARRAY(SELECT coalesce(d.choice, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')' FROM ", super::drift::current!(), " d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
         ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.' || coalesce(' (task ' || t.n || ')', '') FROM goals.todos w LEFT JOIN goals.tasks t ON t.task_id = w.task_id WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
         (SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
         g.wakes,
         (SELECT m.message_id FROM talk.messages m WHERE m.agent_id = g.agent AND m.role = 'user' AND m.speaker = 'owner' AND m.native -> 'opened' ? g.goal_id::text ORDER BY m.message_id DESC LIMIT 1)
-    FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) WHERE g.goal_id = $1";
+    FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) WHERE g.goal_id = $1");
 
 static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -428,6 +428,9 @@ async fn changed(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Va
     let agent = turn.agent.as_str();
     let rows = tx.query(GOALS, &[&agent]).await?;
     let watches = rows.first().is_some_and(|r| r.get::<_, bool>(6));
+    if watches {
+        super::drift::check(tx).await?;
+    }
     let todos: Vec<(String, String)> = tx
         .query(LIVE_TODOS, &[&agent])
         .await?

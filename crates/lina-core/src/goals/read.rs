@@ -47,10 +47,10 @@ macro_rules! item_select {
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose, 'area', g.area, 'direction', g.direction,
-                        'decided', ARRAY(SELECT d.sentence FROM goals.decisions d
-                            WHERE d.goal_id = g.goal_id AND d.sentence IS NOT NULL ORDER BY d.decision_id),
+                        'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
+                            WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(json_build_object(
-                                    'sentence', d.sentence, 'data', d.data, 'origin', d.origin, 'tier', d.tier)
+                                    'sentence', ", super::drift::history_sentence!(), ", 'data', CASE WHEN d.data -> 'area_correction' IS NULL THEN d.data END, 'origin', d.origin, 'tier', d.tier)
                                 ORDER BY d.decision_id)
                             FROM goals.decisions d WHERE d.goal_id = g.goal_id), '[]'),
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
@@ -104,6 +104,7 @@ macro_rules! item_select {
                           (w.opened_by = 'person'
                            OR (cardinality(w.options) = 0 AND NOT w.judgement
                                AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
+                               AND w.once_key IS DISTINCT FROM 'linking'
                                AND (w.goal_id IS NULL OR g.state IN ('done', 'stopped')))))
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END

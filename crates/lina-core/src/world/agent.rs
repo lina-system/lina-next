@@ -3,6 +3,11 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 use tokio_postgres::Client;
 
+use crate::store::{AgentId, Store, StoreError};
+
+const KNOWN: &str =
+    "SELECT EXISTS (SELECT FROM world.agents WHERE agent_id = $1 AND deleted_at IS NULL)";
+
 #[derive(Default)]
 pub struct Levels {
     listed: Option<HashSet<String>>,
@@ -146,6 +151,15 @@ pub enum SetError {
     Fault(#[from] Fault),
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
+}
+
+/// Whether the roster holds this agent. Asked in the agent's own scope, where the row of an agent is visible.
+pub async fn known(store: &Store, agent: &AgentId) -> Result<bool, StoreError> {
+    store
+        .scoped(agent, async |tx| {
+            Ok(tx.query_one(KNOWN, &[&agent.as_str()]).await?.get(0))
+        })
+        .await
 }
 
 pub struct Committed {

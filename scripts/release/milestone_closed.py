@@ -7,10 +7,11 @@ milestones.json is the GitHub milestones API (state=all), --tags a file with the
 
 - `0.0.1-alpha.N` closes milestone MN: the milestone whose title starts with `MN ` must exist once and have no open
   issue.
-- `0.0.1-alpha.4` closes M2, M3 and M4 together. Each must also be closed and be named in a row of the notes'
+- `0.0.1-alpha.5` closes M2, M3, M4 and M5 together. Each must also be closed and be named in a row of the notes'
   `## Exit criteria` table whose state is `Done: <evidence>`.
-- `0.0.1-alpha.2` and `0.0.1-alpha.3` are never made, nor any `0.0.1-alpha.2.K` or `0.0.1-alpha.3.K`.
-- `0.0.1-alpha.4.K` needs the tag `v0.0.1-alpha.4`. Any other `0.0.1-alpha.N.K` passes, as does a `+dev` build.
+- `0.0.1-alpha.2`, `0.0.1-alpha.3` and `0.0.1-alpha.4` are never made, nor any `0.0.1-alpha.2.K`, `0.0.1-alpha.3.K` or
+  `0.0.1-alpha.4.K`.
+- `0.0.1-alpha.5.K` needs the tag `v0.0.1-alpha.5`. Any other `0.0.1-alpha.N.K` passes, as does a `+dev` build.
 - A release whose milestones read is not a list of milestones fails.
 """
 
@@ -24,8 +25,8 @@ from pathlib import Path
 
 RELEASE = re.compile(r"^0\.0\.1-alpha\.([1-9][0-9]*)(?:\.([1-9][0-9]*))?$")
 # The one release that closes several milestones, each with its exit check in the notes.
-ALPHA_4, ALPHA_4_CLOSES = 4, (2, 3, 4)
-NEVER = {2, 3}
+TOGETHER, TOGETHER_CLOSES = 5, (2, 3, 4, 5)
+NEVER = {2, 3, 4}
 ROW = re.compile(r"^\|\s*(?P<what>[^|]*?)\s*\|\s*(?P<state>[^|]*?)\s*\|\s*$")
 
 
@@ -83,18 +84,18 @@ def problem(version: str, milestones: object, tags: set[str], notes: str | None)
     if not found:
         return None
     n, k = int(found.group(1)), found.group(2)
-    if not is_milestones(milestones, with_state=n == ALPHA_4):
+    if not is_milestones(milestones, with_state=n == TOGETHER):
         return "the milestones read from GitHub are not a list of milestones"
     if n in NEVER:
-        return f"{version}: there is no 0.0.1-alpha.{n} release; 0.0.1-alpha.4 closes M2, M3 and M4 together"
+        return f"{version}: there is no 0.0.1-alpha.{n} release; 0.0.1-alpha.5 closes M2, M3, M4 and M5 together"
     if k:
-        if n == ALPHA_4 and "v0.0.1-alpha.4" not in tags:
-            return f"{version} follows v0.0.1-alpha.4, which is not tagged"
+        if n == TOGETHER and "v0.0.1-alpha.5" not in tags:
+            return f"{version} follows v0.0.1-alpha.5, which is not tagged"
         return None
-    if n != ALPHA_4:
+    if n != TOGETHER:
         return milestone_problem(version, n, milestones)
     rows = exit_rows(notes)
-    for number in ALPHA_4_CLOSES:
+    for number in TOGETHER_CLOSES:
         if reason := milestone_problem(version, number, milestones) or evidence_problem(
             version, number, milestones, rows
         ):

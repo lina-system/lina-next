@@ -366,8 +366,54 @@ pub async fn open_goal(
     })
     .await
 }
+pub async fn reviewed_goal(s: &Store, title: &str) -> (GoalId, Uuid) {
+    let (machine, _) = invite_join(s, "box").await;
+    let task = new_task(title, other());
+    let (goal, conv, tasks) = open_goal(s, "alpha", title, "do it well", &[task]).await;
+    let cl = shared(s, async |tx| {
+        let new = NewRun {
+            brief: title,
+            started_by: StartedBy::Plan,
+            tool: None,
+        };
+        goals::run_queue(tx, tasks[0], new).await?;
+        Ok(goals::run_claim(
+            tx,
+            machine,
+            &["claude".into()],
+            &[],
+            Duration::from_secs(600),
+        )
+        .await?
+        .unwrap())
+    })
+    .await;
+    let report = "result: done\nstands: Work complete.\nnext: Review the work.";
+    assert!(end_run(s, cl.run, cl.claim, Some(report)).await);
+    goals::verify::one(s, cl.run).await.unwrap();
+    assert!(
+        shared(s, async |tx| {
+            goals::run_verdict(
+                tx,
+                cl.run,
+                &alpha(),
+                goals::Verdict::Accepted,
+                "Checked the work",
+            )
+            .await
+        })
+        .await
+    );
+    (goal, conv)
+}
+
+pub const NOTES_CONDITION: &str = r#"{"nonempty_files":["notes.md"]}"#;
+
 pub async fn one_task(s: &Store) -> (GoalId, Uuid, TaskId) {
-    let tasks = [new_task("Collect vendors", other())];
+    let tasks = [NewTask {
+        done_when: NOTES_CONDITION.into(),
+        ..new_task("Collect vendors", other())
+    }];
     let (g, c, t) = open_goal(s, "alpha", "Find chair vendors", "do it well", &tasks).await;
     (g, c, t[0])
 }

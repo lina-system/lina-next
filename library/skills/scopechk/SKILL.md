@@ -7,7 +7,7 @@ Check whether an item falls inside a target's existing scope before it lands the
 
 ## Goal
 
-An item tends to land in whichever home is open, and once there it reads as part of that home's contract. `scopechk` returns a placement verdict for one item against each candidate target, read from what the target already says about itself: its written sources, or what its current members share where those are silent. It checks an item against a scope that exists and never sets or narrows the scope of a piece of work. It proposes; a human decides and moves.
+An item tends to land in whichever home is open, and once there it reads as part of that home's contract. `scopechk` returns a placement verdict for one item against each candidate target, read from what the target already says about itself: its written sources, or what its current members share where those are silent. It checks an item against a scope that exists and never sets or narrows the scope of a piece of work. It lands an asked move that passes and that Git can undo, and leaves every other call to a human.
 
 ## Workflow
 
@@ -22,14 +22,14 @@ An item tends to land in whichever home is open, and once there it reads as part
    - `split`: name each part and its home;
    - `out of scope`: name the home that fits and run steps 2 to 5 on it;
    - `pending owner`: an open owner question decides the verdict; state the question and the verdict each answer would give.
-7. **Stop.** End with `Approval stop`: the proposed placement of each part, any owner questions, and a statement that nothing was moved, copied, renamed, registered, or deleted. The person who asked decides whether and where it lands.
+7. **Land or stop.** When the person asked for the action and the verdict is `in scope`, `in scope after change` or `split`, and every file the move changes is tracked in the person's own Git work trees with no uncommitted change, make the move with its proposed change, and name in the report each changed file and the commit before the change, which undoes it. An upstream, a home the person did not name, and a `pending owner` question end with `Approval stop`: the proposed placement of each part and any owner questions. A question of whether moves nothing.
 
 ## Rules
 
 - Criteria come only from the target's sources or, labeled `inferred`, from its current members. Taste, the author's wishes, popularity, stars, and effort saved are never criteria.
 - `out of scope` is a successful result. State it plainly and name a home that fits.
 - A reachability failure or an open owner question rules out `in scope`; inference never answers an owner question.
-- Propose only. Never edit, move, copy, rename, register, or delete the item or the target during the run.
+- Never edit, move, copy, rename, register, or delete the item or the target except as step 7 lands it.
 
 ## Verification
 
@@ -37,4 +37,4 @@ An item tends to land in whichever home is open, and once there it reads as part
 2. The nearest member is named with the reason it is nearest, or its absence is stated.
 3. Every pointer was checked for reachability or marked `unverified`, and no failure sits under `in scope`.
 4. Every verdict other than `in scope` names its change, its homes, or its owner question.
-5. The run ends at the approval stop with nothing moved.
+5. Every move is a step 7 landing named with the commit that undoes it; the rest ends at the approval stop.

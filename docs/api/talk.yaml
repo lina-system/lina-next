@@ -86,7 +86,7 @@ components:
     TalkForwarded: {type: object, additionalProperties: false, required: [type, text, from], properties: {type: {type: string, enum: [forwarded]}, text: {type: string, description: 'Text the person passed on from somewhere else. It counts toward the 4000 characters, is masked like any text, and reaches the model as quoted outside data, never as the person''s own words.'}, from: {type: string, minLength: 1, description: 'Where it came from, in plain words (400 invalid_forwarded when empty).'}, date: {type: string, format: date-time, description: 'When it was written, RFC 3339 (400 invalid_forwarded when it is not).'}}}
     TalkFileAsk: {type: object, additionalProperties: false, required: [sha256, size], properties: {sha256: {type: string, pattern: '^[0-9a-fA-F]{64}$'}, size: {type: integer, format: int64, description: 'Above 8 MiB and at most 5 GiB.'}}}
     TalkUpload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here.'}, headers: {type: object, additionalProperties: {type: string}, description: 'Send each of these headers with the PUT.'}, expires_at: {type: integer, description: 'Unix seconds.'}}}
-    TalkReference: {type: object, additionalProperties: false, required: [type, kind, target], properties: {type: {type: string, enum: [reference]}, kind: {type: string, enum: [file, url]}, target: {type: string}}}
+    TalkReference: {type: object, additionalProperties: false, required: [type, kind, target], description: 'A file of the agent, a web address, or a view (lina#26) by its id: the view the message is about. A view is named to its owning agent, in the ordinary conversation of that agent.', properties: {type: {type: string, enum: [reference]}, kind: {type: string, enum: [file, url, view]}, target: {type: string}}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     SentMessageId: {type: string, description: 'The id the history gives the message. A message sent with a client-made id has the message id agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, and that is the id of its history entry, so a client that made the id knows the entry without asking. A message sent without an id gets a message id the client learns from talk.started.'}
     AgentTalkEvent:
@@ -109,9 +109,9 @@ components:
     MessageImage: {type: object, additionalProperties: false, required: [type], properties: {type: {type: string, enum: [image]}}, description: 'A picture the person sent. Fetch it by its position among the message''s image and screen_capture parts.'}
     MessageScreenCapture: {type: object, additionalProperties: false, required: [type], properties: {type: {type: string, enum: [screen_capture]}}, description: 'A picture of the client''s screen. Fetch it like an image.'}
     MessageFile: {type: object, additionalProperties: false, required: [type, name, media_type, size], properties: {type: {type: string, enum: [file]}, name: {type: string}, media_type: {type: string}, size: {type: integer, format: int64, minimum: 0}}}
-    MessageReference: {type: object, additionalProperties: false, required: [type, kind, target], properties: {type: {type: string, enum: [reference]}, kind: {type: string, enum: [file, url]}, target: {type: string}}}
+    MessageReference: {type: object, additionalProperties: false, required: [type, kind, target], properties: {type: {type: string, enum: [reference]}, kind: {type: string, enum: [file, url, view]}, target: {type: string}}}
     TalkReferences: {type: object, additionalProperties: false, required: [files], properties: {files: {type: array, maxItems: 50, items: {type: object, additionalProperties: false, required: [path], properties: {path: {type: string, description: 'Relative to the agent''s work folder; send it as the target of a file reference.'}}}}}}
-    MessageRef: {type: object, required: [kind, id], additionalProperties: false, properties: {kind: {type: string, enum: [item, report]}, id: {type: string}}}
+    MessageRef: {type: object, required: [kind, id], additionalProperties: false, properties: {kind: {type: string, enum: [item, report, view]}, id: {type: string}, title: {type: string, description: 'For a view: its title when the card was written. The card opens the newest definition.'}}}
     GatewayFrame: {type: object, required: [session_id, run_id, seq, ts], properties: {session_id: {type: string}, run_id: {type: string}, seq: {type: integer, minimum: 1}, ts: {type: number}}}
     RunStartedEvent:
       type: object
@@ -138,7 +138,7 @@ components:
     # The action phrase of the request kind, attached by the core only where the agent commits: it starts work, opens a goal,
     # shows an approval-floor card, or reads an ambiguous request one way (docs/design/cards.md, Kind label). Display only.
     KindLabel: {type: string, minLength: 1}
-    ToolStep: {type: string, enum: [searching_the_web, reading_a_page, running_a_command, reading_a_file, writing_a_file, todo_list, goal, memory, report, asking_the_person, other]}
+    ToolStep: {type: string, enum: [searching_the_web, reading_a_page, running_a_command, reading_a_file, writing_a_file, todo_list, goal, memory, report, asking_the_person, making_a_view, opening_a_view, changing_a_view, removing_a_view, other]}
     ToolEvent:
       type: object
       required: [event, data]

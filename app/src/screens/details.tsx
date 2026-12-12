@@ -14,6 +14,7 @@ import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { CardMark, useCards } from "../ui/card";
+import { GoalViews } from "../views/view-route";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
@@ -144,6 +145,7 @@ function GoalBody({ item }: { item: GoalItem }) {
     <article class="detail" data-testid="screen-goal">
       <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}><ErrorLine line={actions.error(titleKey(item.id))?.line} /><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}</Header>
       <StoryBoxes id={item.id} />
+      {WORK_ONLY ? null : <GoalViews goal={item.id} />}
       {!WORK_ONLY && rows.length ? <Box title={W.cards}><ul class="rows" aria-label={W.cards}>{rows.map((card) => <CardRowView key={card.key} card={card} />)}</ul></Box> : null}
     </article>
   );

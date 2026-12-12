@@ -313,11 +313,13 @@ export interface components {
         MessageRef: {
             id: string;
             /** @enum {string} */
-            kind: "item" | "report";
+            kind: "item" | "report" | "view";
+            /** @description For a view: its title when the card was written. The card opens the newest definition. */
+            title?: string;
         };
         MessageReference: {
             /** @enum {string} */
-            kind: "file" | "url";
+            kind: "file" | "url" | "view";
             target: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -459,9 +461,10 @@ export interface components {
             url: string;
         };
         TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"] | components["schemas"]["TalkForwarded"];
+        /** @description A file of the agent, a web address, or a view (lina#26) by its id: the view the message is about. A view is named to its owning agent, in the ordinary conversation of that agent. */
         TalkReference: {
             /** @enum {string} */
-            kind: "file" | "url";
+            kind: "file" | "url" | "view";
             target: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -525,7 +528,7 @@ export interface components {
             event: "tool.started" | "tool.completed" | "tool.failed";
         };
         /** @enum {string} */
-        ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "other";
+        ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "making_a_view" | "opening_a_view" | "changing_a_view" | "removing_a_view" | "other";
         UsedTool: {
             call_id: string;
             found?: components["schemas"]["Found"];

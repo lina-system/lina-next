@@ -48,13 +48,16 @@ def fold(changelog: str, version: str, fragments: list[str]) -> str:
     return changelog[:start] + section.rstrip("\n") + "\n\n" + changelog[end:].lstrip("\n")
 
 def main() -> int:
+    version = sys.argv[1] if len(sys.argv) > 1 else "Unreleased"
     root = Path(sys.argv[2] if len(sys.argv) > 2 else ".")
-    files = sorted((root / "changelog.d").glob("*.md"), key=lambda path: int(path.stem))
-    path = root / "CHANGELOG.md"
-    path.write_text(fold(path.read_text(), sys.argv[1], [file.read_text() for file in files]))
-    for file in files:
-        file.unlink()
-    print(f"folded {len(files)} fragments into ## [{sys.argv[1]}]")
+    fragments = (file for file in (root / "changelog.d").glob("*.md") if file.name != "README.md")
+    files = sorted(fragments, key=lambda path: int(path.stem))
+    if files:
+        path = root / "CHANGELOG.md"
+        path.write_text(fold(path.read_text(), version, [file.read_text() for file in files]))
+        for file in files:
+            file.unlink()
+    print(f"folded {len(files)} fragments into ## [{version}]")
     return 0
 
 if __name__ == "__main__":

@@ -148,6 +148,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/desk/view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The newest definition of a view, each source as the caller may read it now, and what the caller may do now. The id stays when the folder of the view moves between repositories. */
+        get: operations["getDeskView"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/view/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description One change to one records source of a view, written only while the source is still at `base`. `400 invalid_edit` is a value its field does not take or a record the source does not hold. `403` is `not_owner_device`, or `not_allowed` when the caller may not edit that source now. `409` is `conflict` (the source changed: `current` holds it as it is now and `attempted` the change, both untouched) or `source_missing` (the file of the source is gone, and nothing is written until the owning agent binds it again). `422 unsupported` is a source or an action the definition does not offer. The same `request_id` sent again returns the first answer and writes nothing more. */
+        post: operations["editDeskView"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/desk/views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Every view the Desk holds (lina#26). A view is a definition file an agent made from the toolkit; what is entered lives in its sources. */
+        get: operations["listDeskViews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items": {
         parameters: {
             query?: never;
@@ -189,6 +240,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. */
         post: operations["answerItem"];
         delete?: never;
         options?: never;
@@ -420,6 +472,10 @@ export interface components {
             path: string;
             size?: number;
         };
+        DeskFileRef: {
+            path: string;
+            repo: string;
+        };
         DeskGoal: {
             /** Format: uuid */
             id: string;
@@ -459,6 +515,61 @@ export interface components {
             author: components["schemas"]["DeskAuthor"];
             commit: string;
             message: string;
+        };
+        DeskView: {
+            at: components["schemas"]["DeskFileRef"];
+            /** @description What this caller may do now, as Permissions answers at the time of the call. A source the caller may not read is absent. A device that is not the owner's is offered `read` alone, since `POST /desk/view/edit` refuses it. */
+            can: {
+                revise: boolean;
+                sources: {
+                    [key: string]: ("read" | "add" | "set" | "remove")[];
+                };
+            };
+            definition: components["schemas"]["ViewDefinition"];
+            sources: {
+                [key: string]: components["schemas"]["ViewShown"];
+            };
+            /** @description The version of the definition. */
+            version: string;
+        };
+        DeskViewConflict: {
+            attempted?: components["schemas"]["ViewChange"];
+            current?: {
+                records: components["schemas"]["ViewRecord"][];
+                version: string;
+            };
+            error: {
+                /** @enum {string} */
+                code: "conflict" | "source_missing";
+                message: string;
+            };
+            source: string;
+        };
+        DeskViewEdit: {
+            /** @description The version of the source the screen was showing. It names the file as well as its content, so an edit from a screen that showed another file is a conflict and never reaches this one: after a rebinding of the source, or after the file was removed and made again at its path, also with the same bytes. */
+            base: string;
+            change: components["schemas"]["ViewChange"];
+            id: string;
+            /** @description Made once for the edit by the client. */
+            request_id: string;
+            source: string;
+        };
+        DeskViews: {
+            views: {
+                /** Format: uuid */
+                goal: string | null;
+                id: string;
+                owner: string;
+                path: string;
+                repo: string;
+                title: string;
+                version: string;
+            }[];
+        };
+        DeskViewSaved: {
+            /** @description The record as saved; null after a removal. */
+            record: components["schemas"]["ViewRecord"] | null;
+            version: string;
         };
         Error: {
             error: {
@@ -685,6 +796,179 @@ export interface components {
             };
             url: string;
         };
+        /** @description Exactly one of add, set and remove. */
+        ViewChange: {
+            add?: {
+                values: {
+                    [key: string]: unknown;
+                };
+            };
+            remove?: {
+                record: string;
+            };
+            set?: {
+                record: string;
+                values: {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        /** @description Picks among the items of the files source `of` and keeps the pick in the field `key` of the single source `source`: an `item` field when `one` is true, an `items` field otherwise. */
+        ViewChoice: {
+            id: string;
+            key: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "choice";
+            label?: string;
+            of: string;
+            one: boolean;
+            source: string;
+        };
+        ViewCollection: {
+            fields: components["schemas"]["ViewLabel"][];
+            hide: string[];
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "collection";
+            label?: string;
+            source: string;
+        };
+        /** @description A component of the toolkit. Its id stays when components are moved. The optional label is the name a person tells it by when two would look alike, such as a preview and a choice over the same files. */
+        ViewComponent: components["schemas"]["ViewCollection"] | components["schemas"]["ViewInput"] | components["schemas"]["ViewChoice"] | components["schemas"]["ViewPreview"] | components["schemas"]["ViewMemo"] | components["schemas"]["ViewStatus"];
+        /** @description A view (lina#26), version 1. It names components, sources and actions of the toolkit alone, and holds no access rule: access is asked from Permissions on every open and write. */
+        ViewDefinition: {
+            /** @description For each records source, the changes the view offers. A single source takes set alone. */
+            actions: {
+                [key: string]: ("add" | "set" | "remove")[];
+            };
+            /** Format: uuid */
+            goal: string | null;
+            id: string;
+            layout: components["schemas"]["ViewComponent"][];
+            /** @enum {integer} */
+            lina_view: 1;
+            /** @description The agent that made the view. It alone revises the definition. */
+            owner: string;
+            sources: {
+                [key: string]: components["schemas"]["ViewSource"];
+            };
+            title: string;
+        };
+        /** @description The one declaration of a field, which every write is checked against. `choice` stores the value of an option and shows its label. `item` is the id of one item of the files source `of`, `items` a list of such ids. A label of the field itself belongs to the layout. */
+        ViewField: {
+            of?: string;
+            options?: {
+                label: string;
+                value: string;
+            }[];
+            /** @enum {string} */
+            type: "text" | "number" | "date" | "bool" | "choice" | "item" | "items";
+        };
+        /** @description Files the Desk already holds, read only. An item keeps its id when its file is bound again. */
+        ViewFiles: {
+            files: {
+                id: string;
+                path: string;
+                repo: string;
+            }[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "files";
+        };
+        ViewInput: {
+            fields: components["schemas"]["ViewLabel"][];
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "input";
+            label?: string;
+            source: string;
+        };
+        ViewLabel: {
+            key: string;
+            label: string;
+        };
+        /** @description Notes on the items of the files source `of`, kept as records of `source` that name the item by its id. */
+        ViewMemo: {
+            fields: components["schemas"]["ViewLabel"][];
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "memo";
+            label?: string;
+            of: string;
+            source: string;
+        };
+        ViewPreview: {
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "preview";
+            label?: string;
+            /** @enum {string} */
+            labels: "shown" | "hidden";
+            of: string;
+        };
+        ViewRecord: {
+            id: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description One Desk file that holds a JSON list of records, each with an id. With `single`, exactly the one record `one`: a choice is kept there as one value, so it is replaced in one write. */
+        ViewRecords: {
+            fields: {
+                [key: string]: components["schemas"]["ViewField"];
+            };
+            file: components["schemas"]["DeskFileRef"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "records";
+            single?: boolean;
+        };
+        /** @description A source as the caller may read it now. `denied` and `missing` carry no data. A records source has `version` and `records`; a files source has `files`, where `version` is null for a file that is gone or that the caller may not read. */
+        ViewShown: {
+            files?: {
+                id: string;
+                path: string;
+                repo: string;
+                version: string | null;
+            }[];
+            records?: components["schemas"]["ViewRecord"][];
+            /** @enum {string} */
+            state: "ok" | "denied" | "missing";
+            version?: string;
+        };
+        ViewSource: components["schemas"]["ViewRecords"] | components["schemas"]["ViewFiles"];
+        /** @description Shows and sets the choice field `key` of `source`; with `filter` it narrows the collection whose id is `of`. */
+        ViewStatus: {
+            filter: boolean;
+            id: string;
+            key: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "status";
+            label?: string;
+            of: string;
+            source: string;
+        };
     };
     responses: {
         Committed: {
@@ -766,6 +1050,24 @@ export interface components {
             };
         };
         UnknownRepoOrFile: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description No view has this id, or the caller may not know of it: the two are not told apart. */
+        UnknownView: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description The definition offers no such source or action. */
+        UnsupportedInView: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1084,6 +1386,91 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeskTree"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    getDeskView: {
+        parameters: {
+            query: {
+                id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownView"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    editDeskView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeskViewEdit"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskViewSaved"];
+                };
+            };
+            400: components["responses"]["ForgeError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["UnknownView"];
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskViewConflict"];
+                };
+            };
+            422: components["responses"]["UnsupportedInView"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    listDeskViews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeskViews"];
                 };
             };
             401: components["responses"]["Unauthorized"];
