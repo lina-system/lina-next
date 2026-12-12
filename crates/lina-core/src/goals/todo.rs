@@ -8,7 +8,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::{
-    Content, Decision, GoalId, Kind, Origin, TaskId, TodoId, decision_add, emit, event, exec,
+    Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TodoId, decision_add, emit, event, exec,
     exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
 };
 use crate::store::{AgentId, StoreError, Transaction};
@@ -84,6 +84,12 @@ const RELEASE: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $
 /// Core-raised to-dos touch `changed_at` without resetting `wake_tries`, so no-op wakes still count as stuck.
 const RAISED: &str = "UPDATE goals.goals SET changed_at = now() WHERE goal_id = $1";
 const LINE: &str = "UPDATE goals.todos SET line = $2 WHERE todo_id = $1";
+const ASSIGN: &str = "UPDATE goals.todos SET assigned_agent = $2 WHERE todo_id = $1 AND assigned_agent IS DISTINCT FROM $2";
+/// One statement, so an assignment committed first makes it miss; the time is the store's.
+const PREPARE: &str = "UPDATE goals.todos
+    SET prepared = jsonb_build_object('line', $3::text, 'file', $4::jsonb, 'needs', $5::text, 'by', $2::text,
+                                      'at', floor(extract(epoch FROM now()))::bigint)
+    WHERE todo_id = $1 AND assigned_agent = $2 AND state = 'open'";
 const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
     RETURNING goal_id, what, judgement, once_key, created_at";
@@ -167,6 +173,14 @@ pub struct NewTodo<'a> {
     pub judgement: bool,
     pub held: bool,
     pub opened_by: OpenedBy,
+}
+
+/// What the assigned agent has done of a to-do, for the person (lina#60).
+#[derive(Clone, Copy, Debug)]
+pub struct Prepared<'a> {
+    pub line: &'a str,
+    pub file: Option<(RunId, &'a str)>,
+    pub needs: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -434,6 +448,37 @@ pub async fn todo_same(
 
 pub async fn todo_line(tx: &Transaction<'_>, todo: TodoId, line: &str) -> Result<bool, StoreError> {
     lock_exec_event(tx, LINE, &[&todo.0, &line], Kind::Todo, todo.0).await
+}
+
+/// Names the agent that prepares `todo`. The keeper stays the agent that asked, and a record already written stays
+/// with its `by`.
+pub async fn todo_assign(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    lock_exec_event(tx, ASSIGN, &[&todo.0, &agent.as_str()], Kind::Todo, todo.0).await
+}
+
+/// Writes the record of an open to-do assigned to `by`, replacing the earlier one. It only appends the event: the
+/// to-do stays as it was (held, shown or not) and its goal is not marked changed, so nobody is woken or pushed.
+pub async fn todo_prepare(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    by: &AgentId,
+    prepared: Prepared<'_>,
+) -> Result<bool, StoreError> {
+    let file = prepared
+        .file
+        .map(|(run, name)| serde_json::json!({"run": run.0, "name": name}));
+    lock_exec_event(
+        tx,
+        PREPARE,
+        &[&todo.0, &by.as_str(), &prepared.line, &file, &prepared.needs],
+        Kind::Todo,
+        todo.0,
+    )
+    .await
 }
 
 #[derive(Debug, PartialEq, Eq)]
