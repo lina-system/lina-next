@@ -438,6 +438,95 @@ async fn a_to_do_merged_by_same_as_takes_the_new_assigned_agent_and_leaves_the_e
     );
 }
 
+#[tokio::test]
+async fn work_list_keeps_the_assignment_and_the_prepared_line_of_a_to_do_whose_own_text_is_cut() {
+    const CATERER: &str = "Choose the caterer for the launch event";
+    let db = agents("talk_todo_prepare_long", &["alpha", "beta"]);
+    let (goal, _) = handed_in(&db, "alpha", &[]).await;
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1";
+    let task: Uuid = q1(&db, sql, &[&goal.0]).await;
+    let (st, alpha, beta) = (
+        store(&db).await,
+        AgentId::new("alpha"),
+        AgentId::new("beta"),
+    );
+    let options = vec!["Oak".to_owned(), "Pine".to_owned()];
+    let new = goals::NewTodo {
+        goal: Some(goal),
+        task: Some(goals::TaskId(task)),
+        what: CATERER,
+        why: "The booking waits on it.",
+        recommend: "",
+        material: "",
+        once_key: None,
+        options: &options,
+        due: None,
+        judgement: false,
+        held: false,
+        opened_by: goals::OpenedBy::Agent,
+    };
+    let t = st
+        .scoped(&alpha, async |tx| goals::todo_open(tx, &alpha, new).await)
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    assign(&db, t, "beta").await;
+    let record = goals::Prepared {
+        line: LINE,
+        file: None,
+        needs: None,
+    };
+    assert!(
+        st.shared(async |tx| goals::todo_prepare(tx, TodoId(t), &beta, record).await)
+            .await
+            .unwrap()
+    );
+    let whole = format!(
+        "{t} {CATERER}. Choices: Oak / Pine. Where: goal \"Write the notes\" ({}), task 1. Opened by agent.",
+        goal.0
+    );
+    assert!(whole.chars().count() > 180, "{whole}");
+    let own: String = whole.chars().take(180).collect();
+    let r = vec![
+        call1("l_beta", "work_list", json!({})),
+        says("Listed."),
+        call1("l_alpha", "work_list", json!({})),
+        says("Listed."),
+        call1("l_long", "work_list", json!({})),
+        says("Listed."),
+    ];
+    let (m, core) = run(&db, r);
+    post(&core, "beta", "What is open?").await;
+    assert_eq!(
+        todos_after(&m, "l_beta"),
+        [format!("{own} Kept by alpha, assigned to you.")]
+    );
+    post(&core, "alpha", "What is open?").await;
+    assert_eq!(
+        todos_after(&m, "l_alpha"),
+        [format!("{own} Assigned to beta. Prepared: {LINE}")]
+    );
+
+    let long = "The draft is read and ".repeat(20);
+    let record = goals::Prepared {
+        line: &long,
+        file: None,
+        needs: None,
+    };
+    assert!(
+        st.shared(async |tx| goals::todo_prepare(tx, TodoId(t), &beta, record).await)
+            .await
+            .unwrap()
+    );
+    post(&core, "alpha", "And now?").await;
+    let kept: String = format!(" Assigned to beta. Prepared: {long}")
+        .chars()
+        .take(180)
+        .collect();
+    assert_eq!(todos_after(&m, "l_long"), [format!("{own}{kept}")]);
+}
+
 const KEPT: [&str; 20] = [
     "견적은 320,000원으로 받아 뒀어요.",
     "계약금 3200000원 송금만 남았어요.",

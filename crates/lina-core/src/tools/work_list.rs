@@ -10,6 +10,7 @@ use crate::store::{AgentId, Transaction};
 const LINES: i64 = 20;
 const BUDGET: usize = 16_000;
 const LINE: usize = 180;
+const RECORD: usize = 180;
 const WATCHES: &str = "SELECT EXISTS (SELECT FROM world.person WHERE watch_agent = $1)";
 
 const TODOS: &str = "SELECT i.item_id::text, i.title, w.options,
@@ -133,12 +134,15 @@ fn todo_line(row: &Row, me: &AgentId) -> String {
     line.push_str(&format!(" Opened by {by}."));
     let (keeper, assigned, prepared): (String, Option<String>, Option<String>) =
         (row.get(8), row.get(9), row.get(10));
+    // The assignment and the prepared line have room of their own: a to-do under a goal fills the line by itself, and
+    // cut with it they would be the first to go (lina#60).
+    let mut record = String::new();
     if keeper != me.as_str() {
-        line.push_str(&format!(" Kept by {keeper}, assigned to you."));
+        record.push_str(&format!(" Kept by {keeper}, assigned to you."));
     } else if let Some(assigned) = assigned {
-        line.push_str(&format!(" Assigned to {assigned}."));
+        record.push_str(&format!(" Assigned to {assigned}."));
         if let Some(prepared) = prepared {
-            line.push_str(&format!(" Prepared: {prepared}"));
+            record.push_str(&format!(" Prepared: {prepared}"));
         }
     }
     // Keep the closed suffix intact when truncating so a closed to-do never reads as open.
@@ -151,6 +155,7 @@ fn todo_line(row: &Row, me: &AgentId) -> String {
         .chars()
         .take(LINE.saturating_sub(mark.chars().count()))
         .collect();
+    out.extend(record.chars().take(RECORD));
     out.push_str(mark);
     out
 }
