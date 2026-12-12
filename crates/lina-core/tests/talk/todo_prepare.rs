@@ -395,3 +395,45 @@ fn todos_after(m: &Magpie, id: &str) -> Vec<String> {
         .map(|l| l.as_str().unwrap().to_owned())
         .collect()
 }
+
+#[tokio::test]
+async fn a_to_do_merged_by_same_as_takes_the_new_assigned_agent_and_leaves_the_earlier_ones_list() {
+    let db = agents("talk_todo_reassign", &["alpha", "beta", "gamma"]);
+    let options = vec!["Oak".to_owned(), "Pine".to_owned()];
+    let t = open_todo_why(
+        &db,
+        "alpha",
+        "Which wood?",
+        "The cut waits on it.",
+        None,
+        &options,
+    )
+    .await;
+    assign(&db, t, "beta").await;
+    let again = json!({"what": "Which wood for the table?", "why": "The cut waits on it.", "options": options, "recommend": "Oak", "same_as": t.to_string(), "assigned_agent": "gamma"});
+    let r = vec![
+        call1("c_same", "todo_open", again),
+        says("Asked."),
+        call1("l_beta", "work_list", json!({})),
+        says("Listed."),
+        call1("l_gamma", "work_list", json!({})),
+        says("Listed."),
+    ];
+    let (m, core) = run(&db, r);
+    say(&core, "Ask about the wood again, and give it to gamma.").await;
+    assert_eq!(parsed(&m, "c_same")["todo"], json!(t.to_string()));
+    let rows: Vec<(String, Option<String>)> =
+        q2(&db, "SELECT keeper, assigned_agent FROM goals.todos", &[]).await;
+    assert_eq!(rows, [("alpha".to_owned(), Some("gamma".to_owned()))]);
+
+    post(&core, "beta", "What is open?").await;
+    post(&core, "gamma", "What is open?").await;
+    assert!(todos_after(&m, "l_beta").is_empty());
+    let listed = todos_after(&m, "l_gamma");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(
+        listed[0].starts_with(&t.to_string())
+            && listed[0].ends_with("Kept by alpha, assigned to you."),
+        "{listed:?}"
+    );
+}
