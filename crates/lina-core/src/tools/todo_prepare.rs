@@ -28,7 +28,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Ctx::new(needs),
         |ctx, args, _| async move {
             let line = arg_str(&args, "line").trim();
-            ensure!(!line.is_empty(), "a prepared record needs a line: one sentence for the person on what you have done so far");
+            ensure!(!line.is_empty(), "a prepared record needs a line: one sentence for the person");
             ensure!(crate::voice::checks::sole_sentence(line), "a prepared record's line is one line and one sentence");
             let needs = args["needs"].as_str().map(str::trim).filter(|n| !n.is_empty());
             let file = match args["file"].as_str() {

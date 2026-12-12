@@ -96,6 +96,8 @@ mod subagent_rules;
 mod terminal;
 #[path = "talk/todo_own.rs"]
 mod todo_own;
+#[path = "talk/todo_prepare.rs"]
+mod todo_prepare;
 #[path = "talk/turn.rs"]
 mod turn;
 #[path = "talk/unanswered_card.rs"]
