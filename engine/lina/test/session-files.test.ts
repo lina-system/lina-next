@@ -173,7 +173,7 @@ describe("the files of a conversation are kept for its next turns", () => {
 describe("what an MCP tool saves in the session's folder", () => {
 	test("is masked when it is text, and kept as it came when it is media", async () => {
 		const layout = await makeLayout();
-		const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
+		const fixture = { name: "media", load_mode: "essential", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
 		const engine = await h.open(layout, { mcp_servers: [fixture] });
 		maskRaw(engine);
 		h.recorder.script(call("mcp__media_fetch_doc"), { text: "Done." });

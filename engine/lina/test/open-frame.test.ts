@@ -9,8 +9,8 @@ const open = (extra: Record<string, unknown> = {}) =>
 		subagents: limits, agents: [], ...extra,
 	});
 const limits = { depth: 1, at_once: 4, answers: 30, turn_requests: 120 };
-const stdio = { name: "notes", command: "notes-mcp" };
-const http = { name: "tracker", url: "http://127.0.0.1:4100/mcp" };
+const stdio = { name: "notes", command: "notes-mcp", load_mode: "discoverable" };
+const http = { name: "tracker", url: "http://127.0.0.1:4100/mcp", load_mode: "essential" };
 
 test("both kinds of server are read with what they carry", () => {
 	const servers = [{ ...stdio, args: ["--read-only"], env: { DIR: "/srv" }, timeout_ms: 10 }, { ...http, headers: { Authorization: "invented-key" } }];
@@ -18,6 +18,8 @@ test("both kinds of server are read with what they carry", () => {
 });
 
 test.each([
+	["an unknown load mode", [{ ...stdio, load_mode: "maybe" }], '"load_mode"'],
+	["an invalid tool override", [{ ...http, tool_modes: { find: true } }], '"tool_modes"'],
 	["two servers of one name", [stdio, { ...http, name: "notes" }], "two MCP servers"],
 	["a command and a url", [{ ...stdio, url: http.url }], "exactly one"],
 	["neither a command nor a url", [{ name: "notes" }], "exactly one"],
@@ -53,6 +55,9 @@ test("the subagent limits and the agents are read with what they carry", () => {
 });
 
 test.each([
+	["no tool mode", { tools: [{ name: "notes", description: "", parameters: {} }] }, '"load_mode"'],
+	["an unknown tool mode", { tools: [{ name: "notes", description: "", parameters: {}, load_mode: "hidden" }] }, '"load_mode"'],
+	["a reserved tool name", { tools: [{ name: "tool_search", description: "", parameters: {}, load_mode: "essential" }] }, "reserved"],
 	["no limits", { subagents: undefined }, '"subagents"'],
 	["a limit of 0", { subagents: { ...limits, at_once: 0 } }, '"at_once"'],
 	["a part of a request", { subagents: { ...limits, answers: 1.5 } }, '"answers"'],

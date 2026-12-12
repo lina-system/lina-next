@@ -4,13 +4,97 @@
 
 `lina-core` owns placement across three stores ([ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout)): the PostgreSQL database ([docs/store.md](../store.md)), the Forge, and the large-file store. Local `LINA_HOME` folders (`artifacts/`, `desk/inbox/`, `forge/`, `scratch/`, `tool-results/`, `work/`) are caches and staging only, never source of truth.
 
+## Addresses at startup
+
+`lina-core serve` reads the database address from its environment and the other two addresses from command-line flags. Moving a store changes its address. Pointers and run records stay the same.
+
+| Store | Setting | What `serve` reports today if omitted |
+| --- | --- | --- |
+| PostgreSQL | `LINA_STORE_DSN` | `LINA_STORE_DSN must be set`. Startup stops. |
+| Forge | `--forge <git url with {repo}>` | `no --forge: the files of runs stay staged and the Desk answers 502 forge_error`. Startup continues. |
+| Large files | `--large-files <S3 endpoint>/<bucket>` | `no --large-files: a file of up to 64 MiB goes through the core into git, as before`. Startup continues with large-file routes off (`503 large_files_off`). |
+
+With S3 enabled, only the core holds the key. It reads `LINA_LARGE_FILES_KEY_ID` and `LINA_LARGE_FILES_SECRET` from the environment. A missing or empty required variable stops startup with `<name> must be set`. `--large-files-region` defaults to `us-east-1`.
+
+The core signs path-style S3 URLs for nodes. If the app cannot reach the primary endpoint or needs HTTPS, set `--large-files-app <url>/<bucket>` to a reachable HTTPS address for the same store. The core signs the app's uploads and downloads for that address. Without the override it signs for the primary address.
+
+In the [built-in store design](../../ARCHITECTURE.md#storage-layout), omitting `--large-files` will select persistent storage on the server. The core will report that choice at startup. It will stream uploads and downloads through its own one-hour signed endpoints and verify the size and SHA-256 on upload. The same pointer and size rules apply to both backends.
+
 ## Current storage layout
 
 - **Forge (`--forge <git url with {repo}>`).** Today, the Forge is a set of bare Git repositories: one per Desk area, `inbox` (unsorted Desk intake), and `brain` (Brain markdown knowledge). Files up to 8 MiB store directly as Git blobs (up to 64 MiB when `--large-files` is unset). A self-hosted Forge with branches, PRs, and check hooks is the [ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout) target. A file's version is its git blob id: Desk and Brain reads return it as `ETag`, and a direct edit replaces a file only while it is still the version its writer read ([README.md](README.md)). Core code that writes one file for a person or a tool uses the same check (`Git::replace`, `Git::read_version` in `crates/lina-core/src/forge.rs`).
 - **When a repository is made.** The core makes `inbox` with `git init --bare` as it starts, and a Desk area's repository on the first write into it (a save, a restore, a large file, or a run's files committed for a goal in that area). It does so only when `--forge` is on the core's own machine (a `file://` URL or an absolute path). On any other Forge a missing repository stays missing: the write answers `502 missing_repository`, naming the repository, and an administrator creates it on the Forge. A repository the Forge refuses to make answers the same. Reads never make a repository, and the Desk skips an area whose repository is absent. `brain` stays optional and the core never makes it: create it on the Forge to turn the Brain on.
-- **Large-file store (`--large-files <S3 endpoint>/<bucket>`).** Today, large-file storage is an optional S3-compatible backend (`--large-files-app`, `--large-files-region`, `LINA_LARGE_FILES_KEY_ID`, `LINA_LARGE_FILES_SECRET`). Payloads above 8 MiB (up to 5 GiB) store by SHA-256 content hash in `<bucket>` (Desk) and `<bucket>-brain` (Brain); Git commits hold a 3-line `lina-large-file 1` pointer instead of the payload. Uploads use a two-step core-verified presigned `PUT` (`202` -> `204`, 1-hour URL) so pointers are never committed for unverified objects. A talk message is a third holder of pointers beside the Forge and runs: a file above 8 MiB goes up with `POST /talk/files` (the same two steps, the core never takes the bytes), and the message's row keeps the file's name, media type, size and sha256 in `native.input.parts`, never its bytes. The core checks that the store holds the object before it admits the message, and holds the object in use until the row is committed. A message with such a file is queued and never steered into a running turn. The core never reads the file, so the model is told only its name, media type, and size. A built-in server-local default backend for installs without external S3 is not built yet.
-- **Staging and garbage collection (`crates/lina-core/src/removal.rs`).** Staging under `LINA_HOME/artifacts/` caps at 4 GiB (`507 staging_full`). A daily sweep prunes unreferenced S3 objects and rejected staging files after 7 days (failing closed whenever Forge or talk message reference enumeration is incomplete; the sweep reads message pointers through `talk.stored_files()`) and prunes `scratch/`, `tool-results/` and `work/` after 30 days, and each file of `engine/sessions/` one day after its last write (`ENGINE_SESSIONS_FOR`), with a log line for each.
+- **Large-file store.** The S3 object key is the SHA-256 of the bytes. Desk, runs, and talk share `<bucket>`. Brain uses `<bucket>-brain` so forgetting a Brain file cannot remove an identical Desk file. [Pointers and transfers](#pointers-and-transfers) use the same hash across stores.
+- **Staging and caches.** `LINA_HOME/artifacts/` caps at 4 GiB (`507 staging_full`). The core clears temporary `forge/` clones on startup. The daily sweep (`crates/lina-core/src/removal.rs`) prunes rejected staging files after 7 days, `scratch/`, `tool-results/`, and `work/` after 30 days, and `engine/sessions/` files one day after their last write (`ENGINE_SESSIONS_FOR`). It logs each removal. The [local folder list](README.md#storage) also covers the Desk and status caches and the separate 20 GiB limit on undo copies.
 - **A commit that fails (`crates/lina-core/src/forge.rs`).** The commit pass leaves the run's files staged and tries again on the next pass. Each failed pass is kept in `goals.commit_failures`, so it can be read after the log has rolled: a run's rows in order, passes in a row with one cause in one row (`passes`, `first_at`, `last_at`), a changed cause in the next row, and `saved_at` on the last row once a later commit saved the files. `cause` is the core's own words (`git push: no space left on device`, `git push: push refused`, `git clone: timed out`); what git printed, which can name a URL with its sign-in, goes to standard error alone. On the third failed pass in a row the goal's agent gets one `desk_failing` notice naming the work and the cause, and the commit that saves the files marks that notice read. A goal's end is not told while a commit is owed ([goals.md](goals.md)).
+
+## Pointers and transfers
+
+With a large-file store, size alone determines placement on a new upload. Desk and run uploads through the core each have an 8 MiB inline limit in place of 64 MiB. Larger files up to 5 GiB use signed transfers. The core refuses larger uploads with `413 too_large`. The database records the hash and byte count. Git stores a LINA pointer because the core already verifies objects and issues URLs without a Git LFS server or client filters.
+
+For example, 9,000,000 zero bytes produce this Git blob.
+
+```text
+lina-large-file 1
+sha256 177ffe9ef4bc54e6880afccabfbdb0273a15b89c0e663eabeeb8e9cda211f21f
+size 9000000
+```
+
+Each line ends in LF, including the last. The digest has 64 lowercase hex digits. The size is unsigned decimal bytes without leading zeros. Only the core writes this format. It rejects a literal pointer submitted as file content.
+
+Enabling the store leaves existing blobs and commit IDs intact. Reads recognize pointers by the exact format, regardless of the current threshold. An old 12 MiB blob still reads as bytes. Restoring that version copies the blob into a new commit. Uploading a new 12 MiB version writes a pointer and leaves the old commit readable.
+
+### External transfers
+
+1. The caller sends the hash and size to the core. If the object is missing, `202` supplies a signed `PUT` URL, required headers, and expiry. Signed `PUT` and `GET` URLs last one hour.
+2. The caller uploads directly to S3 with `x-amz-checksum-sha256` and repeats the request to the core. For an existing object the caller skips the upload.
+3. The core checks `Content-Length` and the SHA-256 checksum with `HEAD` and `x-amz-checksum-mode: ENABLED`. Only a match allows the reference. The core never downloads the payload to verify it.
+
+Paths below are relative to `/api/lina/node` for nodes and `/api/lina` for the app.
+
+| Caller | Upload result | Download |
+| --- | --- | --- |
+| [Node](../api/platform-node.yaml) | `POST /runs/{run}/large-artifacts/{name}` returns `204` for a recorded artifact under the current claim. | `GET /large-files/{sha256}` returns a signed URL and expiry for the files bucket. |
+| [App](../api/goals.yaml) | `POST /desk/large-file` checks the file version and returns `200` with the commit. | `GET /desk/file` and `GET /runs/{run}/artifacts/{name}` return `application/vnd.lina.large-file+json` with `sha256`, `size`, `url`, and `expires_at`. |
+
+[Talk](../api/talk.yaml) uses `POST /talk/files` (`202` then `204`, or `204` on reuse). The core checks the object again on message admission and protects it until the row commits. `native.input.parts` holds the name, media type, size, and hash. The message queues for a new turn. The model sees only the name, media type, and size.
+
+### Run ownership and cleanup
+
+The node hands in files to the core. Only the core commits [verified run results](goals.md), including their pointers. A [node](nodes.md) can reuse its task clone and fetched files within `--disk` (50 GiB by default). It drops the oldest unused downloads first, then the oldest idle task folders. Active tasks and their linked files stay in use.
+
+A disconnected node can finish locally and submit when it reconnects during the hold. After the lease expires, the core waits for the longer of `--hold` (default 1,800 seconds) and the time from the run's start to lease expiry. It caps that wait at 12 hours before another eligible node can take over. On reassignment the old run shows `lost` in its history. Its late upload gets `409 stale_claim`. Only the replacement run can supply the result.
+
+The daily sweep protects reachable Forge pointers, pending runs, and message pointers from `talk.stored_files()`. If only rejected or cancelled runs refer to an object, deletion waits seven days after both the last modification and the last such run's end. An abandoned upload with no references becomes eligible seven days after its last modification. Incomplete reference lists block deletion in the affected bucket. Incomplete Forge scans also block staging cleanup.
+
+## Reads from another address
+
+The core owns writes. A future read can use a database replica or Forge mirror. A reference identifies a row, repository and commit, or bucket and hash independently of the endpoint. If a replica lacks a requested version, the core must check the primary before reporting it missing. Verification and cleanup require authoritative reads. This design adds no replica or mirror.
+
+## Recovery and forgetting design
+
+A recovery point pairs the database dump and Forge bundles with the matching large-file snapshot. The core will include the built-in store in that set under the install's schedule and retention policy (#587). For external storage, use a daily whole-store snapshot retained for 30 days. Pause writes and cleanup across the snapshot, dump, and bundles. Record the snapshot name and time with the set. Off-site copies are outside this design.
+
+External storage needs only per-key permissions. The design works without object versioning, object lock, tags, or bucket policies. Lifecycle rules can expire objects and abort incomplete multipart uploads. Never expire live objects by age alone.
+
+Restore with the core stopped. Restore the large-file snapshot first, then the Forge repositories, then the database and matching staged files. Before resuming writes, run [`storage check`](#lina-core-storage-check) with the restored addresses and `--snapshot <name>`. The command records the supplied name in its report. It neither selects the snapshot nor repairs mismatches. Resolve missing commits or objects before reopening the stores.
+
+Forgetting removes the database references and the file's reachable Brain history (#95). The core must record the affected bucket and hashes before removing the references. It checks for remaining references in that bucket while protecting concurrent reuse. It keeps shared objects and immediately deletes each unreferenced object, skipping the seven-day wait. If enumeration or deletion fails, the request stays pending for retry. An already absent object needs no further deletion.
+
+The same 30-day deadline covers the forgotten file in database dumps, Brain bundles, built-in backups, and external snapshots. Count from forgetting, with no extra cleanup interval. Keep these copies out of longer retention tiers. For that window, retain only the identifiers needed to replay deletions outside the set being restored. Reapply deletions since the snapshot before reopening reads.
+
+## Implementation dependencies
+
+The table lists technical prerequisites. The built-in backend and large-file deletion each need a separate implementation.
+
+| Work | Depends on |
+| --- | --- |
+| External transfer APIs, node cache and hold, and read-only restore check | Already in place. [Core storage settings](README.md#storage) and [node files](nodes.md) describe the current configuration. |
+| Desk file browsing and uploads in the app (#36, #37) | Existing Desk API and version checks. External transfers can use these today. |
+| Built-in store and signed streaming endpoints | This design (#126). Reuse the existing upload, pointer, and download contracts. |
+| Configurable size threshold (#761) | None. Publish the effective value to clients and nodes for both backends. |
+| Consistent backup and restore (#587) | Local payloads require the built-in store. A fresh database needs the restored grants in #470. The existing `storage check` verifies the set. |
+| Forget large-file objects and expire backup copies | Reference removal in #95 for live objects, and retention in #587 for backups. Verify the same deadline on both backends. |
 
 ## `lina-core storage backup`
 

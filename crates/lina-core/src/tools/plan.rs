@@ -140,7 +140,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "item": {"type": "string", "description": "The item's title in the vault"},
                             "field": {"type": "string", "description": "The field's label in the item, e.g. 'password'"},
                             "env": {"type": "string", "description": "The variable the tool reads the value from, in capital letters, digits and _, e.g. 'SERVICE_TOKEN'"},
-                            "file": {"type": "boolean", "description": "true when the program wants a key file: the variable then holds the path of a file that holds the value"}
+                            "file": {"type": "boolean", "description": "Not supported: a run is given values only in variables, so a part that asks for a file does not start"}
                         }, "item", "field", "env")
                     }
                 }, "title", "purpose", "done_when", "kind", "brief")

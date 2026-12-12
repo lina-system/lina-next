@@ -151,7 +151,7 @@ async fn secrets_off_crud_refusals_and_scratch_files() {
         let cmd = format!(
             r#"printf '{FROM_FILE}\n' > "$TMPDIR/token.txt" && printf 'wrote in %s' "$TMPDIR""#
         );
-        let r = rs! { bash("call_write", &cmd), sec("call_add", json!({"action": "add", "title": "mail", "fields": [field]})), sec("call_labels", json!({"action": "list", "title": "mail"})), says("Stored.") };
+        let r = rs! { call1("call_lookup", "tool_search", json!({"query": "secrets"})), bash("call_write", &cmd), sec("call_add", json!({"action": "add", "title": "mail", "fields": [field]})), sec("call_labels", json!({"action": "list", "title": "mail"})), says("Stored.") };
         let m = Magpie::start(r);
         let core = core_vault(&db, &m, &h, &json!({}));
         let f = say(&core, "Get a token for the mail service and store it.").await;
@@ -169,7 +169,7 @@ async fn secrets_off_crud_refusals_and_scratch_files() {
                 && !sc.join("token.txt").exists()
         );
         let reqs = m.requests();
-        has! { tool_desc(&reqs[0].body, "secrets"); "a file a command wrote in $TMPDIR, this conversation's scratch folder" };
+        has! { vs(&parsed(&m, "call_lookup"), "description"); "a file a command wrote in $TMPDIR, this conversation's scratch folder" };
         for (_, content) in results(&reqs.last().unwrap().body) {
             lacks! { &content; FROM_FILE };
         }

@@ -1,12 +1,11 @@
-//! Per-run vault secrets: env/file handoff, log masking (including JSON-escaped values), and
-//! chunked leak scanning.
+//! Per-run vault secrets: handoff in variables, removal of the files older nodes left, log masking (including
+//! JSON-escaped values), and chunked leak scanning.
 
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{self, Path};
+use std::path::Path;
 
 use lina_core::permissions::redact::Exact;
 use tokio::fs::File;
@@ -45,24 +44,12 @@ pub fn remove(dir: &Path) -> io::Result<()> {
     }
 }
 
-pub fn hand(dir: &Path, secrets: &[Handed], command: &mut Command) -> io::Result<()> {
+/// Hands each value in its variable. No value is written to a file: [`crate::drive`] ends a run that asks for one
+/// before its tool starts.
+pub fn hand(secrets: &[Handed], command: &mut Command) {
     for handed in secrets {
-        if !handed.file {
-            command.env(&handed.env, OsStr::from_bytes(&handed.value));
-            continue;
-        }
-        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-        let path = path::absolute(dir.join(&handed.env))?;
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)?
-            .write_all(&handed.value)?;
-        command.env(&handed.env, path);
+        command.env(&handed.env, OsStr::from_bytes(&handed.value));
     }
-    Ok(())
 }
 
 pub fn brief_note(secrets: &[Handed]) -> String {
@@ -70,20 +57,10 @@ pub fn brief_note(secrets: &[Handed]) -> String {
         return String::new();
     }
     let mut note = String::from("\n\n");
-    for Handed {
-        env, item, file, ..
-    } in secrets
-    {
-        let line = if *file {
-            format!(
-                "{env} holds the path of a file that holds the item \"{item}\". Use it. Never print the file and never copy it.\n"
-            )
-        } else {
-            format!(
-                "{env} holds the item \"{item}\". Use it. Never print it and never write it to a file.\n"
-            )
-        };
-        note.push_str(&line);
+    for Handed { env, item, .. } in secrets {
+        note.push_str(&format!(
+            "{env} holds the item \"{item}\". Use it. Never print it and never write it to a file.\n"
+        ));
     }
     note
 }

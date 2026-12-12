@@ -13,19 +13,11 @@ const OFFERED: &[&str] = &[
     "write",
     "clarify",
     "goal_open",
-    "goal_tell",
     "open",
     "remember",
-    "report",
-    "routine_set",
     "search",
-    "secrets",
-    "skill_view",
-    "skills_list",
-    "todo_close",
     "todo_open",
-    "todo_prepare",
-    "work_list",
+    "tool_search",
 ];
 
 #[tokio::test]
@@ -86,6 +78,9 @@ async fn round_offered_tools_ordering_markers_and_repeated_ids() {
                     .all(|t| t["type"] == "function")
                 && tool_names(&sent[0].body) == OFFERED
         );
+        let catalog = tool_desc(&sent[0].body, "tool_search");
+        assert!(catalog.contains("goal_tell, report, routine_set, secrets, skill_view, skills_list, todo_close, work_list"));
+        assert_eq!(sent[0].body["tools"], sent[1].body["tools"]);
         let calls: Vec<_> = sent[1].body["messages"]
             .as_array()
             .unwrap()
@@ -211,6 +206,36 @@ async fn round_offered_tools_ordering_markers_and_repeated_ids() {
                 && answered
                     .iter()
                     .all(|(_, t)| t.contains("the text of the notes"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn tool_lookups_count_once_and_stop_at_the_same_limit_as_other_tools() {
+    for (name, args, expected) in [
+        ("found", json!({"query":"work_list"}), "work_list"),
+        ("absent", json!({"query":"not_offered"}), "matches"),
+        ("invalid", json!({}), "query"),
+    ] {
+        let db = alpha_db(&format!("talk_tool_lookup_{name}"));
+        let mut replies: Vec<_> = (1..=6)
+            .map(|i| call1(&format!("find_{i}"), "tool_search", args.clone()))
+            .collect();
+        replies.push(says("Done."));
+        let (m, core) = run(&db, replies);
+        let frames = say(&core, "Find the tool.").await;
+        assert_eq!(f0(&frames, "error")["cause"], "repeated");
+        let sent = m.requests();
+        has! { &result(&m, "find_1"); expected };
+        if name != "invalid" {
+            assert_eq!(sent.len(), 5);
+            lacks! { &result(&m, "find_2"); "fourth will not run" };
+            has! { &result(&m, "find_3"); expected, "fourth will not run" };
+            has! { &result(&m, "find_4"); "This call did not run" };
+        }
+        assert!(
+            sent.iter()
+                .all(|request| request.body["tools"] == sent[0].body["tools"])
         );
     }
 }

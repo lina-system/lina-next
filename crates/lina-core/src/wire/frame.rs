@@ -35,11 +35,45 @@ impl<T: Into<String>> From<T> for Words {
     }
 }
 
+/// Whether a tool's schema is in every model request (`Essential`) or the model finds it by search first (`Discoverable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[rustfmt::skip]
+pub enum ToolLoadMode { Essential, Discoverable }
+
+/// The tool set a session offers; it fixes which of the core's tools are essential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[rustfmt::skip]
+pub enum ToolPackage { Conversation, Goal, Worker }
+
+impl ToolPackage {
+    pub fn load_mode(self, name: &str) -> ToolLoadMode {
+        let essential: &[&str] = match self {
+            Self::Conversation => &[
+                "clarify",
+                "goal_open",
+                "open",
+                "remember",
+                "search",
+                "todo_open",
+            ],
+            Self::Goal => &["goal_set", "open", "plan", "search", "todo_open", "verify"],
+            Self::Worker => &["lina_recall", "lina_open"],
+        };
+        if essential.contains(&name) {
+            ToolLoadMode::Essential
+        } else {
+            ToolLoadMode::Discoverable
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
     pub parameters: Value,
+    pub load_mode: ToolLoadMode,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -96,6 +130,11 @@ pub struct McpServer {
     pub transport: Transport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// How the server's tools load unless `tool_modes` names one.
+    pub load_mode: ToolLoadMode,
+    /// Overrides of `load_mode`, keyed by the tool's name on the MCP server.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_modes: BTreeMap<String, ToolLoadMode>,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -499,14 +538,32 @@ mod tests {
         let server = McpServer {
             name: "tracker".into(),
             transport: Transport::Http { url: "http://127.0.0.1:4100/mcp".into(), headers: BTreeMap::from([("Authorization".into(), "invented-key".into())]) },
-            timeout_ms: None,
+            timeout_ms: None, load_mode: ToolLoadMode::Discoverable, tool_modes: BTreeMap::new(),
         };
-        assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"invented-key"}}));
+        assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"invented-key"},"load_mode":"discoverable"}));
         assert!(!format!("{server:?}").contains("invented-key"));
 
         let env = CommandEnv(BTreeMap::from([("DEPLOY_TOKEN".into(), "invented-token".into())]));
         assert_eq!(serde_json::to_value(&env).unwrap(), serde_json::json!({"DEPLOY_TOKEN": "invented-token"}));
         let printed = format!("{env:?}");
         assert!(printed.contains("DEPLOY_TOKEN") && !printed.contains("invented-token"));
+    }
+
+    #[test]
+    fn load_modes_serialize_and_packages_name_their_essentials() {
+        let tool = Tool { name: "open".into(), description: "d".into(), parameters: serde_json::json!({}), load_mode: ToolPackage::Goal.load_mode("open") };
+        assert_eq!(serde_json::to_value(&tool).unwrap()["load_mode"], "essential");
+        let server = McpServer {
+            name: "notes".into(),
+            transport: Transport::Stdio { command: "prog".into(), args: vec![], env: BTreeMap::new() },
+            timeout_ms: None, load_mode: ToolLoadMode::Discoverable,
+            tool_modes: BTreeMap::from([("find".into(), ToolLoadMode::Essential)]),
+        };
+        assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"notes","command":"prog","load_mode":"discoverable","tool_modes":{"find":"essential"}}));
+
+        let essential = |package: ToolPackage, names: &[&str]| names.iter().filter(|n| package.load_mode(n) == ToolLoadMode::Essential).count();
+        assert_eq!(essential(ToolPackage::Conversation, &["clarify", "goal_open", "open", "remember", "search", "todo_open", "plan", "lina_open", "bash"]), 6);
+        assert_eq!(essential(ToolPackage::Goal, &["goal_set", "open", "plan", "search", "todo_open", "verify", "clarify", "remember", "lina_recall"]), 6);
+        assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "open", "search", "bash"]), 2);
     }
 }

@@ -341,13 +341,19 @@ impl Tools {
         );
     }
 
-    pub fn engine_tools(&self) -> Vec<crate::wire::frame::Tool> {
+    pub(crate) fn engine_tools(&self, kind: Kind) -> Vec<crate::wire::frame::Tool> {
+        use crate::wire::frame::ToolPackage;
+        let package = match kind {
+            Kind::App => ToolPackage::Conversation,
+            Kind::Goal => ToolPackage::Goal,
+        };
         self.entries
             .iter()
             .map(|(n, e)| crate::wire::frame::Tool {
                 name: n.clone(),
                 description: e.description.clone(),
                 parameters: e.parameters.clone(),
+                load_mode: package.load_mode(n),
             })
             .collect()
     }
@@ -474,7 +480,7 @@ mod tests {
             let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn };
             let tools = Tools::host(&needs);
             if kind == Kind::App { assert_eq!(tools.step("not_a_tool"), Step::Other); }
-            for tool in tools.engine_tools() {
+            for tool in tools.engine_tools(kind) {
                 let step = tools.step(&tool.name).as_str().to_owned();
                 if let Some(prev) = found.insert(tool.name, step.clone()) { assert_eq!(prev, step); }
             }

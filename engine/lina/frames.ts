@@ -1,9 +1,10 @@
 /** Wire protocol framing between core and engine (docs/core/engine.md). */
 import * as fs from "node:fs";
-import type { ToolTier } from "@oh-my-pi/pi-agent-core";
+import type { ToolLoadMode, ToolTier } from "@oh-my-pi/pi-agent-core";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 
 export const PROTOCOL_VERSION = 1;
+export const TOOL_SEARCH = "tool_search";
 export type ErrorName = "version" | "malformed" | "unknown_frame" | "failed";
 
 export class FrameError extends Error {
@@ -12,13 +13,13 @@ export class FrameError extends Error {
 	}
 }
 
-export interface HostToolSpec { name: string; description: string; parameters: Record<string, unknown> }
+export interface HostToolSpec { name: string; description: string; parameters: Record<string, unknown>; load_mode: ToolLoadMode }
 export interface ModelSpec { id: string; api: string; base_url: string; api_key?: string; context_window: number; max_output: number; reasoning: boolean; images: boolean }
 
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
-export type McpServerSpec = { name: string; timeout_ms?: number } & (
+export type McpServerSpec = { name: string; timeout_ms?: number; load_mode: ToolLoadMode; tool_modes?: Record<string, ToolLoadMode> } & (
 	| { command: string; args?: string[]; env?: Record<string, string> }
 	| { url: string; headers?: Record<string, string> }
 );
@@ -142,6 +143,10 @@ function imagesField(frame: JsonObject): ImageContent[] | undefined {
 	});
 }
 
+const isLoadMode = (v: unknown): v is ToolLoadMode => v === "essential" || v === "discoverable";
+const isToolModes = (v: unknown): v is Record<string, ToolLoadMode> => isObject(v) && Object.values(v).every(isLoadMode);
+const loadMode = (entry: JsonObject) => req(entry, "load_mode", isLoadMode, '"essential" or "discoverable"');
+
 function parseMcpServers(open: JsonObject): McpServerSpec[] {
 	const names = new Set<string>();
 	const p = 'in "mcp_servers", ';
@@ -153,8 +158,10 @@ function parseMcpServers(open: JsonObject): McpServerSpec[] {
 		if ((entry.command === undefined) === (entry.url === undefined)) throw malformed("open", `an MCP server has exactly one of "command" and "url"`);
 		// 0 would allow a hanging server to stall session open indefinitely.
 		const timeout_ms = opt(f, "timeout_ms", isDuration, "a positive number", p);
-		if (entry.url !== undefined) return { name, url: req(f, "url", isString, "a string", p), headers: opt(f, "headers", isStringMap, "an object of strings", p), timeout_ms };
-		return { name, command: req(f, "command", isString, "a string", p), args: opt(f, "args", isStringList, "a list of strings", p), env: opt(f, "env", isStringMap, "an object of strings", p), timeout_ms };
+		const transport = entry.url !== undefined
+			? { url: req(f, "url", isString, "a string", p), headers: opt(f, "headers", isStringMap, "an object of strings", p) }
+			: { command: req(f, "command", isString, "a string", p), args: opt(f, "args", isStringList, "a list of strings", p), env: opt(f, "env", isStringMap, "an object of strings", p) };
+		return { name, ...transport, timeout_ms, load_mode: loadMode(f), tool_modes: opt(f, "tool_modes", isToolModes, "an object of load modes", p) };
 	});
 }
 
@@ -164,7 +171,9 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	const tools = req(frame, "tools", isObjList, "a list of objects").map(t => {
 		if (!isObject(t.parameters)) throw malformed("open", `tool "parameters" must be an object`);
 		const f = { ...t, type: "open" };
-		return { name: str(f, "name"), description: str(f, "description"), parameters: t.parameters };
+		const name = str(f, "name");
+		if (name === TOOL_SEARCH) throw malformed("open", `${TOOL_SEARCH} is reserved for the session catalog`);
+		return { name, description: str(f, "description"), parameters: t.parameters, load_mode: loadMode(f) };
 	});
 	const models = req(frame, "models", isObjList, "a list of objects").map(m => {
 		const f = { ...m, type: "open" };

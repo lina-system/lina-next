@@ -408,9 +408,9 @@ impl Git {
     async fn check_out(&self) -> Result<(), ForgeError> {
         let (url, inbox) = (self.url(INBOX), &self.inbox);
         tokio::fs::create_dir_all(inbox).await?;
-        if !tokio::fs::try_exists(inbox.join(".git")).await? {
-            git(inbox, &["init", "--quiet"]).await?;
-        }
+        // Each time: git leaves a repository as it is and completes one left half made. With a `.git` here that is
+        // no repository, the fetch and the reset below would act on a repository around the home.
+        git(inbox, &["init", "--quiet"]).await?;
         let ls = ["ls-remote", "--", &url, "HEAD"];
         let head = match git(inbox, &ls).await {
             Ok(head) => head,

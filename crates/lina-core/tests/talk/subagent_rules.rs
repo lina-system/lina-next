@@ -97,3 +97,32 @@ async fn a_subagents_outward_act_opens_a_card_and_its_plain_write_follows_the_co
     has! { &answered(&m, 0); CARD };
     lacks! { &answered(&m, 1); CARD, "did not run", "not available" };
 }
+
+#[tokio::test]
+async fn a_lookup_keeps_the_subagents_read_and_write_limits() {
+    let tell = json!({"goal": "00000000-0000-0000-0000-000000000001"});
+    let steps = vec![
+        ("goal_tell", tell.clone()),
+        ("tool_search", json!({"query":"goal_tell"})),
+        ("goal_tell", tell),
+        ("tool_search", json!({})),
+        ("tool_search", json!({"query":"work_list"})),
+        ("work_list", json!({})),
+    ];
+    let (_db, m) = run("subagent_tool_lookup", steps).await;
+    for index in [0, 2] {
+        has! { &answered(&m, index); "This tool is not available to a subagent." };
+    }
+    for (index, name) in [(1, "goal_tell"), (4, "work_list")] {
+        let schema: Value = serde_json::from_str(&answered(&m, index)).unwrap();
+        assert_eq!(schema["name"], name);
+        assert!(schema["parameters"].is_object());
+    }
+    has! { &answered(&m, 3); "query" };
+    lacks! { &answered(&m, 5); "not available", "\"error\"" };
+    let sent = m.requests();
+    assert!(
+        sent.iter()
+            .all(|request| request.body["tools"] == sent[0].body["tools"])
+    );
+}
