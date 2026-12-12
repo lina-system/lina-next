@@ -99,22 +99,23 @@ impl Scratch {
         ex! { self.o, "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, repo, commit, large) VALUES ($1, $2, $3, $4, $5, $6, $7)", run.0, name, sha, size, repo, c, large };
     }
     async fn check(&self, url: &str) -> Output {
+        let key = [
+            ("LINA_LARGE_FILES_KEY_ID", "synthetic-key-id"),
+            ("LINA_LARGE_FILES_SECRET", "synthetic-secret"),
+        ];
+        self.check_with(&["--large-files", url], &key).await
+    }
+    async fn check_with(&self, store: &[&str], key: &[(&str, &str)]) -> Output {
         let forge = format!("file://{}/{{repo}}.git", self.dir.display());
         tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
-            .args([
-                "storage",
-                "check",
-                "--forge",
-                &forge,
-                "--large-files",
-                url,
-                "--snapshot",
-                "snap-1",
-            ])
+            .args(["storage", "check", "--forge", &forge])
+            .args(store)
+            .args(["--snapshot", "snap-1"])
             .env("LINA_STORE_DSN", self.db.app_dsn())
             .env("LINA_HOME", self.dir.join("home"))
-            .env("LINA_LARGE_FILES_KEY_ID", "synthetic-key-id")
-            .env("LINA_LARGE_FILES_SECRET", "synthetic-secret")
+            .env_remove("LINA_LARGE_FILES_KEY_ID")
+            .env_remove("LINA_LARGE_FILES_SECRET")
+            .envs(key.iter().copied())
             .output()
             .await
             .unwrap()
@@ -230,6 +231,51 @@ async fn what_has_nothing_behind_it_is_listed_and_the_check_exits_1() {
         .unwrap();
     let r = run.0;
     eq! { &said[from..], ["rows whose commit the forge lacks".into(), format!("{r}\tlost.md\tfilms\t{lacked}"), format!("{r}\tnever.mp4\t-\t-"), format!("{r}\tunstaged.md\t-\t-"), "pointers whose object the store lacks".into(), format!("films\tgone.mp4\t{first}"), PULLS.into(), "objects no pointer names".into(), format!("files\t{uploaded}\t8\t{UPLOADED_AT}Z\t{r}"), format!("brain\t{stray}\t5\t{UPLOADED_AT}Z\t-")] };
+}
+
+#[tokio::test]
+async fn a_check_with_no_store_named_reads_the_built_in_store_and_changes_nothing_in_it() {
+    let (s, run) = Scratch::init("storage_check_built_in", "built-in", &["inbox"]).await;
+    let (brain, films) = (s.repo("brain"), s.repo("films"));
+    let ((film, film_ptr), (voice, voice_ptr)) = (large(b"a film"), large(b"a voice note"));
+    let ((_, gone_ptr), (stray, _)) = (large(b"gone from the store"), large(b"stray"));
+    commit(&brain, "voice.ogg", Some(&voice_ptr));
+    let fh = commit(&films, "film.mp4", Some(&film_ptr));
+    let gh = commit(&films, "gone.mp4", Some(&gone_ptr));
+    s.row(run, "film.mp4", b"a film", Some(&fh), true).await;
+    let built_in = s.dir.join("home/large-files");
+    let kept: [(&str, &str, &[u8]); 3] = [
+        ("files", &film, b"a film"),
+        ("brain", &voice, b"a voice note"),
+        ("files", &stray, b"stray"),
+    ];
+    for (folder, sha256, bytes) in kept {
+        fs::create_dir_all(built_in.join(folder)).unwrap();
+        fs::write(built_in.join(folder).join(sha256), bytes).unwrap();
+    }
+    let held = || {
+        let mut names: Vec<String> = ["files", "brain", "partial", "."]
+            .iter()
+            .flat_map(|folder| fs::read_dir(built_in.join(folder)).into_iter().flatten())
+            .map(|entry| entry.unwrap().path().display().to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = held();
+
+    let out = s.check_with(&[], &[]).await;
+    eq! { out.status.code(), Some(1), "{out:?}" };
+    let said: Vec<_> = std::str::from_utf8(&out.stdout).unwrap().lines().collect();
+    let from = said
+        .iter()
+        .position(|l| *l == "pointers whose object the store lacks")
+        .unwrap();
+    let (unnamed, listed) = said[from..].split_last().unwrap();
+    let gone = format!("films\tgone.mp4\t{gh}");
+    eq! { listed, ["pointers whose object the store lacks", gone.as_str(), PULLS, "objects no pointer names"] };
+    ok! { unnamed.starts_with(&format!("files\t{stray}\t5\t")) && unnamed.ends_with("Z\t-"), "{unnamed}" };
+    eq! { (held(), before.len()), (before, 5) };
 }
 
 #[tokio::test]

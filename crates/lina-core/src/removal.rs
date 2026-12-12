@@ -1,4 +1,4 @@
-//! Daily removal pass (docs/core/storage.md): prunes unreferenced S3 objects and staging folders after
+//! Daily removal pass (docs/core/storage.md): prunes unreferenced large-file objects and staging folders after
 //! [`UNNAMED_FOR`], scratch and work folders after [`SCRATCH_FOR`], and the files an engine's sessions keep under its home
 //! after [`ENGINE_SESSIONS_FOR`]. Never deletes from buckets or staging on partial read errors.
 
@@ -53,12 +53,7 @@ struct Named {
     brain: Result<Option<HashSet<Sha256>>, String>,
 }
 
-pub async fn daily(
-    store: &Store,
-    home: &Path,
-    forge: Option<&Git>,
-    large_files: Option<&LargeFiles>,
-) {
+pub async fn daily(store: &Store, home: &Path, forge: Option<&Git>, large_files: &LargeFiles) {
     loop {
         pass(store, home, forge, large_files, unix(SystemTime::now())).await;
         tokio::time::sleep(EVERY).await;
@@ -69,7 +64,7 @@ pub async fn pass(
     store: &Store,
     home: &Path,
     forge: Option<&Git>,
-    large_files: Option<&LargeFiles>,
+    large_files: &LargeFiles,
     now: i64,
 ) {
     sweep_scratch(home, now).await;
@@ -78,32 +73,25 @@ pub async fn pass(
         .await;
     let Some(forge) = forge else { return };
     // Reset pins and snapshot uncommitted artifact rows BEFORE reading the forge so concurrent commits/reuses cannot slip between.
-    let rows_res = match large_files {
-        Some(lf) => {
-            lf.begin_gc().await;
-            Some((rows(store).await, stored_files(store).await))
-        }
-        None => None,
-    };
+    large_files.begin_gc().await;
+    let (rows_res, stored) = (rows(store).await, stored_files(store).await);
     let named = read_forge(store, forge).await;
-    if let (Some(lf), Some((rows_res, stored))) = (large_files, rows_res) {
-        match rows_res {
-            Ok(rows) => {
-                let files = named.files.clone().and_then(|mut files| {
-                    files.extend(stored?);
-                    Ok(files)
-                });
-                remove_objects(lf, Bucket::Files, files, &rows, now).await;
-                let brain = named.brain.as_ref().map_err(Clone::clone).and_then(|p| {
-                    p.clone()
-                        .ok_or_else(|| "the forge has no brain repository".to_owned())
-                });
-                remove_objects(lf, Bucket::Brain, brain, &Rows::default(), now).await;
-            }
-            Err(why) => {
-                for bucket in [Bucket::Files, Bucket::Brain] {
-                    removed_nothing(&lf.name(bucket), &why);
-                }
+    match rows_res {
+        Ok(rows) => {
+            let files = named.files.clone().and_then(|mut files| {
+                files.extend(stored?);
+                Ok(files)
+            });
+            remove_objects(large_files, Bucket::Files, files, &rows, now).await;
+            let brain = named.brain.as_ref().map_err(Clone::clone).and_then(|p| {
+                p.clone()
+                    .ok_or_else(|| "the forge has no brain repository".to_owned())
+            });
+            remove_objects(large_files, Bucket::Brain, brain, &Rows::default(), now).await;
+        }
+        Err(why) => {
+            for bucket in [Bucket::Files, Bucket::Brain] {
+                removed_nothing(&large_files.name(bucket), &why);
             }
         }
     }

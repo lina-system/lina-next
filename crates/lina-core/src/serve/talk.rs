@@ -164,7 +164,6 @@ fn refusal(refused: Refused) -> Refusal {
             "the large-file store does not hold this file; ask POST /talk/files for an upload address, put the bytes there, \
              and send the message again",
         ),
-        Refused::LargeFilesOff => large_files::off(),
         Refused::SizeMismatch => large_files::size_mismatch(),
         Refused::StoreFailed => large_files::unreachable(),
     }
@@ -281,7 +280,7 @@ async fn said(
             duplicate(&agent, conversation, id)
         }
         None => {
-            let (input, pin) = Input::take(client, request.parts, &scope, app.large_files.as_ref())
+            let (input, pin) = Input::take(client, request.parts, &scope, &app.large_files)
                 .await
                 .map_err(refusal)?;
             let posting = Posting {

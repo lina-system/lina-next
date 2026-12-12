@@ -13,7 +13,7 @@ use std::{env, iter};
 use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
 use lina_core::forge::sync::OutsideSync;
-use lina_core::large_files::{Address, LargeFiles};
+use lina_core::large_files::{self, Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
@@ -208,15 +208,18 @@ fn large_files(
     address: Option<Address>,
     app: Option<Address>,
     region: &str,
-) -> Result<Option<LargeFiles>, Error> {
-    let Some(addr) = address else { return Ok(None) };
-    Ok(Some(LargeFiles::new(
+    home: &Path,
+) -> Result<LargeFiles, Error> {
+    let Some(addr) = address else {
+        return Ok(LargeFiles::built_in(home.join(large_files::FOLDER)));
+    };
+    Ok(LargeFiles::new(
         addr,
         app,
         region,
         required("LINA_LARGE_FILES_KEY_ID")?,
         required("LINA_LARGE_FILES_SECRET")?,
-    )))
+    ))
 }
 
 fn magpie() -> Result<Magpie, Error> {
@@ -363,12 +366,15 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         return Err(Error::NoApp(folder.to_owned()));
     }
     let dsn = required("LINA_STORE_DSN")?;
-    let large_files = large_files(lf_addr, lf_app, region)?;
+    let home = home()?;
+    if lf_addr.is_none() {
+        eprintln!(
+            "lina-core: no --large-files: large files are kept in {}",
+            home.join(large_files::FOLDER).display()
+        );
+    }
+    let large_files = large_files(lf_addr, lf_app, region, &home)?;
     for (absent, msg) in [
-        (
-            large_files.is_none(),
-            "no --large-files: a file of up to 64 MiB goes through the core into git, as before",
-        ),
         (
             forge.is_none(),
             "no --forge: the files of runs stay staged and the Desk answers 502 forge_error",
@@ -392,7 +398,6 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         required("LINA_APP_TOKEN")?,
         magpie()?,
     );
-    let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
         Store::connect(&dsn, 8).await?,

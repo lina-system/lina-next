@@ -14,7 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, SecondsFormat};
 use futures_util::{StreamExt, stream};
-use lina_core::large_files::{LARGEST, POINTER_LIMIT};
+use lina_core::large_files::{LARGEST, POINTER_LIMIT, transfer_address};
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_LENGTH;
 use serde::Deserialize;
@@ -59,8 +59,6 @@ enum Error {
     Spool(std::io::Error),
     #[error("that file is larger than the 5 GiB the large-file store takes")]
     TooBig,
-    #[error("This LINA takes files up to 8 MiB because it has no large-file store.")]
-    LargeFilesOff,
     #[error("the large-file store {0}")]
     Store(String),
     #[error("the core refused the message: {0}")]
@@ -528,9 +526,11 @@ impl Client {
                 Err(e) => Some((Err(e), reader)),
             }
         });
+        let to = transfer_address(&self.config.core, &upload.url)
+            .map_err(|_| Error::Store("gave an upload address that is not a URL".to_owned()))?;
         let mut put = self
             .http
-            .put(&upload.url)
+            .put(to)
             .header(CONTENT_LENGTH, spool.size)
             .body(reqwest::Body::wrap_stream(chunks));
         for (name, value) in &upload.headers {
@@ -635,9 +635,6 @@ impl Client {
 
 async fn refusal(resp: reqwest::Response) -> Error {
     let body: Value = resp.json().await.unwrap_or_default();
-    if body["error"]["code"] == "large_files_off" {
-        return Error::LargeFilesOff;
-    }
     let msg = body["error"]["message"]
         .as_str()
         .unwrap_or("no reason given");

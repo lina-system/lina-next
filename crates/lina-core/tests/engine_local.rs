@@ -251,8 +251,10 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         forge_sync: None,
         goal_driver: false,
         hold: Duration::from_secs(1800),
+        large_files: lina_core::large_files::LargeFiles::built_in(
+            stand_in.home.join("large-files"),
+        ),
         home: stand_in.home,
-        large_files: None,
         lease: Duration::from_secs(90),
         model,
         owner: lina_core::serve::Owner::local(),

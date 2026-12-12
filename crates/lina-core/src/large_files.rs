@@ -1,26 +1,39 @@
-//! S3-compatible large-file store (docs/core/storage.md): holds blobs over [`POINTER_LIMIT`] by sha256,
-//! while the forge stores a [`Pointer`]. Presigned URLs let workers and the app transfer bytes directly.
+//! The large-file store (docs/core/storage.md): holds blobs over [`POINTER_LIMIT`] by sha256, while the forge stores
+//! a [`Pointer`]. It is the folder `LINA_HOME/large-files` unless `serve` names an S3-compatible store. Nodes and the
+//! app move the bytes only through signed addresses the core issues: presigned URLs of the external store, or the
+//! core's own signed paths, which stream the built-in store.
 
 use std::collections::HashSet;
 use std::fmt;
+use std::io;
+use std::path::PathBuf;
 use std::str::{self, FromStr};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
+use futures_util::{Stream, StreamExt as _};
 use hmac::{Hmac, KeyInit, Mac};
 use regex::Regex;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Deserializer};
 use sha2_0_11::Digest as _;
+use subtle::ConstantTimeEq as _;
+use tokio::fs::{self, File};
+use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
-use url::Url;
+use url::{Url, form_urlencoded};
+use uuid::Uuid;
 
 pub const POINTER_LIMIT: u64 = 8 * 1024 * 1024;
 pub const LARGEST: u64 = 5 * 1024 * 1024 * 1024;
 pub const ADDRESS_LIFE: Duration = Duration::from_secs(3600);
+pub const FOLDER: &str = "large-files";
+pub const STREAMED: &str = "/api/lina/large-files/";
+const API: &str = "/api/lina";
+const PARTIAL: &str = "partial";
 const CALL_LIMIT: Duration = Duration::from_secs(30);
 const POINTER_HEAD: &[u8] = b"lina-large-file 1\nsha256 ";
 
@@ -107,6 +120,21 @@ pub enum Bucket {
     Brain,
 }
 
+impl Bucket {
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Brain => "brain",
+        }
+    }
+
+    pub fn of_folder(name: &str) -> Option<Self> {
+        [Self::Files, Self::Brain]
+            .into_iter()
+            .find(|bucket| bucket.folder() == name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum For {
     Machine,
@@ -161,24 +189,38 @@ pub struct UsingGuard {
     _guard: OwnedRwLockReadGuard<()>,
 }
 
-pub struct LargeFiles {
+struct S3 {
     address: Address,
     app: Address,
     key: Key,
     client: Client,
+}
+
+pub struct BuiltIn {
+    root: PathBuf,
+    key: [u8; 32],
+}
+
+enum Backend {
+    S3(Box<S3>),
+    BuiltIn(BuiltIn),
+}
+
+pub struct LargeFiles {
+    backend: Backend,
     gc_gate: Arc<RwLock<()>>,
     pinned: Arc<Mutex<HashSet<Sha256>>>,
 }
 
 #[derive(Debug)]
 pub struct Download {
-    pub url: Url,
+    pub url: String,
     pub expires_at: i64,
 }
 
 #[derive(Debug)]
 pub struct Upload {
-    pub url: Url,
+    pub url: String,
     pub headers: Vec<(&'static str, String)>,
     pub expires_at: i64,
 }
@@ -200,11 +242,43 @@ pub enum LargeFilesError {
     Parse(&'static str),
     #[error("an object already exists at that sha256 with a different size")]
     SizeMismatch,
+    #[error("the built-in large-file store's folder: {0}")]
+    Folder(#[from] io::Error),
 }
 
 impl From<reqwest::Error> for LargeFilesError {
     fn from(error: reqwest::Error) -> Self {
         Self::Unreachable(error.without_url())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Transfer {
+    Get { media_type: String },
+    Put { size: u64 },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Denied {
+    Signature,
+    Expired,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TakeError {
+    #[error("the sender stopped before the end")]
+    Interrupted,
+    #[error("the bytes are not the size and sha256 the address was signed for")]
+    Differs,
+    #[error(transparent)]
+    Folder(#[from] io::Error),
+}
+
+struct Partial(PathBuf);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -220,7 +294,7 @@ impl LargeFiles {
             .timeout(CALL_LIMIT)
             .build()
             .expect("a client with a time limit builds");
-        Self {
+        Self::of(Backend::S3(Box::new(S3 {
             app: app.unwrap_or_else(|| address.clone()),
             address,
             key: Key {
@@ -229,8 +303,36 @@ impl LargeFiles {
                 region: region.to_owned(),
             },
             client,
+        })))
+    }
+
+    /// Writes nothing to `root` until the first upload, so `storage check` reads a restored folder without changing it.
+    pub fn built_in(root: PathBuf) -> Self {
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).expect("the system random source");
+        Self::of(Backend::BuiltIn(BuiltIn { root, key }))
+    }
+
+    fn of(backend: Backend) -> Self {
+        Self {
+            backend,
             gc_gate: Arc::new(RwLock::new(())),
             pinned: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    pub fn streamed(&self) -> Option<&BuiltIn> {
+        match &self.backend {
+            Backend::S3(_) => None,
+            Backend::BuiltIn(built_in) => Some(built_in),
+        }
+    }
+
+    /// Removes the uploads a stopped core left unfinished. `&mut self` is the proof that no upload is running.
+    pub async fn clear_unfinished(&mut self) -> io::Result<()> {
+        match &self.backend {
+            Backend::S3(_) => Ok(()),
+            Backend::BuiltIn(built_in) => built_in.clear_partial().await,
         }
     }
 
@@ -273,9 +375,112 @@ impl LargeFiles {
     }
 
     pub fn name(&self, bucket: Bucket) -> String {
-        self.address.name(bucket)
+        match &self.backend {
+            Backend::S3(s3) => s3.address.name(bucket),
+            Backend::BuiltIn(_) => format!("{FOLDER}/{}", bucket.folder()),
+        }
     }
 
+    /// The built-in store answers with `media_type`; an external store answers with the type its upload named.
+    pub fn download(&self, to: For, bucket: Bucket, sha256: &Sha256, media_type: &str) -> Download {
+        let now = now();
+        let url = match &self.backend {
+            Backend::S3(s3) => {
+                let url = s3.reached(to).object(bucket, &sha256.to_string());
+                presign("GET", url, &[], &s3.key, now).into()
+            }
+            Backend::BuiltIn(built_in) => {
+                let media_type = media_type.to_owned();
+                built_in.address(bucket, sha256, &Transfer::Get { media_type }, now)
+            }
+        };
+        Download {
+            url,
+            expires_at: expires_at(now),
+        }
+    }
+
+    pub fn upload(
+        &self,
+        to: For,
+        bucket: Bucket,
+        sha256: &Sha256,
+        size: u64,
+        content_type: &str,
+    ) -> Upload {
+        let now = now();
+        let (url, headers) = match &self.backend {
+            Backend::S3(s3) => {
+                let checksum = STANDARD.encode(sha256.0);
+                let signed = [
+                    ("content-type", content_type),
+                    ("x-amz-checksum-sha256", &checksum),
+                ];
+                let obj = s3.reached(to).object(bucket, &sha256.to_string());
+                (
+                    presign("PUT", obj, &signed, &s3.key, now).into(),
+                    signed.map(|(k, v)| (k, v.to_owned())).to_vec(),
+                )
+            }
+            Backend::BuiltIn(built_in) => (
+                built_in.address(bucket, sha256, &Transfer::Put { size }, now),
+                Vec::new(),
+            ),
+        };
+        Upload {
+            url,
+            headers,
+            expires_at: expires_at(now),
+        }
+    }
+
+    /// An external store vouches for the hash with its own checksum; the built-in store only ever keeps bytes it hashed itself.
+    /// A caller records a reference to an object this reports as held, so the built-in store first puts its name on disk.
+    pub async fn holds(
+        &self,
+        bucket: Bucket,
+        sha256: &Sha256,
+        size: u64,
+    ) -> Result<bool, LargeFilesError> {
+        match &self.backend {
+            Backend::S3(s3) => s3.holds(bucket, sha256, size).await,
+            Backend::BuiltIn(built_in) => match fs::metadata(built_in.object(bucket, sha256)).await
+            {
+                Ok(kept) if kept.len() == size => {
+                    // The name can be newer than its folders' last sync: an upload not answered yet, one whose sync
+                    // failed, or one a stopped core left.
+                    built_in.lasting(bucket).await?;
+                    Ok(true)
+                }
+                Ok(_) => Err(LargeFilesError::SizeMismatch),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error.into()),
+            },
+        }
+    }
+
+    pub async fn list(&self, bucket: Bucket) -> Result<Vec<Object>, LargeFilesError> {
+        match &self.backend {
+            Backend::S3(s3) => s3.list(bucket).await,
+            Backend::BuiltIn(built_in) => Ok(built_in.list(bucket).await?),
+        }
+    }
+
+    pub async fn delete(&self, bucket: Bucket, key: &str) -> Result<(), LargeFilesError> {
+        match &self.backend {
+            Backend::S3(s3) => s3.delete(bucket, key).await,
+            Backend::BuiltIn(built_in) => {
+                let kept = built_in.root.join(bucket.folder()).join(key);
+                match fs::remove_file(kept).await {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+                    _ => Ok(()),
+                }
+            }
+        }
+    }
+}
+
+impl S3 {
     fn reached(&self, to: For) -> &Address {
         match to {
             For::Machine => &self.address,
@@ -283,30 +488,7 @@ impl LargeFiles {
         }
     }
 
-    pub fn download(&self, to: For, bucket: Bucket, sha256: &Sha256) -> Download {
-        let now = now();
-        let url = self.reached(to).object(bucket, &sha256.to_string());
-        Download {
-            url: self.sign("GET", url, &[], now),
-            expires_at: expires_at(now),
-        }
-    }
-
-    pub fn upload(&self, to: For, bucket: Bucket, sha256: &Sha256, content_type: &str) -> Upload {
-        let (now, checksum) = (now(), STANDARD.encode(sha256.0));
-        let signed = [
-            ("content-type", content_type),
-            ("x-amz-checksum-sha256", &checksum),
-        ];
-        let obj = self.reached(to).object(bucket, &sha256.to_string());
-        Upload {
-            url: self.sign("PUT", obj, &signed, now),
-            headers: signed.map(|(k, v)| (k, v.to_owned())).to_vec(),
-            expires_at: expires_at(now),
-        }
-    }
-
-    pub async fn holds(
+    async fn holds(
         &self,
         bucket: Bucket,
         sha256: &Sha256,
@@ -317,7 +499,6 @@ impl LargeFiles {
             "HEAD",
             self.address.object(bucket, &sha256.to_string()),
             &[MODE],
-            now(),
         );
         let answer = self.client.head(url).header(MODE.0, MODE.1).send().await?;
         match answer.status() {
@@ -342,7 +523,7 @@ impl LargeFiles {
         }
     }
 
-    pub async fn list(&self, bucket: Bucket) -> Result<Vec<Object>, LargeFilesError> {
+    async fn list(&self, bucket: Bucket) -> Result<Vec<Object>, LargeFilesError> {
         let mut objects = Vec::new();
         let mut token: Option<String> = None;
         loop {
@@ -351,11 +532,7 @@ impl LargeFiles {
                 addr.push_str(&format!("&continuation-token={}", encode(t)));
             }
             let url = Url::parse(&addr).expect("an encoded query keeps the bucket an address");
-            let answer = self
-                .client
-                .get(self.sign("GET", url, &[], now()))
-                .send()
-                .await?;
+            let answer = self.client.get(self.sign("GET", url, &[])).send().await?;
             if answer.status() != StatusCode::OK {
                 return Err(LargeFilesError::Status(answer.status()));
             }
@@ -370,8 +547,8 @@ impl LargeFiles {
         }
     }
 
-    pub async fn delete(&self, bucket: Bucket, key: &str) -> Result<(), LargeFilesError> {
-        let url = self.sign("DELETE", self.address.object(bucket, key), &[], now());
+    async fn delete(&self, bucket: Bucket, key: &str) -> Result<(), LargeFilesError> {
+        let url = self.sign("DELETE", self.address.object(bucket, key), &[]);
         let answer = self.client.delete(url).send().await?;
         if answer.status().is_success() {
             Ok(())
@@ -380,9 +557,165 @@ impl LargeFiles {
         }
     }
 
-    fn sign(&self, method: &str, url: Url, headers: &[(&str, &str)], now: DateTime<Utc>) -> Url {
-        presign(method, url, headers, &self.key, now)
+    fn sign(&self, method: &str, url: Url, headers: &[(&str, &str)]) -> Url {
+        presign(method, url, headers, &self.key, now())
     }
+}
+
+impl BuiltIn {
+    fn object(&self, bucket: Bucket, sha256: &Sha256) -> PathBuf {
+        self.root.join(bucket.folder()).join(sha256.to_string())
+    }
+
+    fn signature(&self, method: &str, bucket: Bucket, sha256: &Sha256, query: &str) -> String {
+        let signed = format!("{method}\n{}\n{sha256}\n{query}", bucket.folder());
+        hex(&hmac(&self.key, &signed))
+    }
+
+    pub(crate) fn address(
+        &self,
+        bucket: Bucket,
+        sha256: &Sha256,
+        transfer: &Transfer,
+        now: DateTime<Utc>,
+    ) -> String {
+        let (method, param) = match transfer {
+            Transfer::Get { media_type } => ("GET", format!("type={}", encode(media_type))),
+            Transfer::Put { size } => ("PUT", format!("size={size}")),
+        };
+        let query = format!("expires={}&{param}", expires_at(now));
+        let signature = self.signature(method, bucket, sha256, &query);
+        format!(
+            "{STREAMED}{}/{sha256}?{query}&signature={signature}",
+            bucket.folder()
+        )
+    }
+
+    pub fn admits(
+        &self,
+        method: &str,
+        bucket: Bucket,
+        sha256: &Sha256,
+        query: &str,
+    ) -> Result<Transfer, Denied> {
+        let (query, signature) = query.rsplit_once("&signature=").ok_or(Denied::Signature)?;
+        let ours = self.signature(method, bucket, sha256, query);
+        if !bool::from(ours.as_bytes().ct_eq(signature.as_bytes())) {
+            return Err(Denied::Signature);
+        }
+        let field = |name: &str| {
+            form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+        };
+        let expires: i64 = field("expires")
+            .and_then(|at| at.parse().ok())
+            .ok_or(Denied::Signature)?;
+        if now().timestamp() >= expires {
+            return Err(Denied::Expired);
+        }
+        let admitted = match method {
+            "PUT" => field("size")
+                .and_then(|size| size.parse().ok())
+                .map(|size| Transfer::Put { size }),
+            _ => field("type").map(|media_type| Transfer::Get { media_type }),
+        };
+        admitted.ok_or(Denied::Signature)
+    }
+
+    pub async fn open(&self, bucket: Bucket, sha256: &Sha256) -> io::Result<Option<(File, u64)>> {
+        let file = match File::open(self.object(bucket, sha256)).await {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let size = file.metadata().await?.len();
+        Ok(Some((file, size)))
+    }
+
+    pub async fn take<B: AsRef<[u8]>, E>(
+        &self,
+        bucket: Bucket,
+        sha256: &Sha256,
+        size: u64,
+        bytes: &mut (impl Stream<Item = Result<B, E>> + Unpin),
+    ) -> Result<(), TakeError> {
+        let folder = self.root.join(PARTIAL);
+        fs::create_dir_all(&folder).await?;
+        let partial = Partial(folder.join(Uuid::new_v4().to_string()));
+        let mut file = File::create(&partial.0).await?;
+        let (mut hasher, mut written) = (sha2_0_11::Sha256::new(), 0);
+        while let Some(chunk) = bytes.next().await {
+            let chunk = chunk.map_err(|_| TakeError::Interrupted)?;
+            let chunk = chunk.as_ref();
+            written += chunk.len() as u64;
+            if written > size {
+                return Err(TakeError::Differs);
+            }
+            hasher.update(chunk);
+            file.write_all(chunk).await?;
+        }
+        if written != size || hasher.finalize()[..] != sha256.0 {
+            return Err(TakeError::Differs);
+        }
+        // On disk before it has its name, so a crash cannot leave a short file under a sha256.
+        file.sync_all().await?;
+        fs::create_dir_all(self.root.join(bucket.folder())).await?;
+        fs::rename(&partial.0, self.object(bucket, sha256)).await?;
+        Ok(self.lasting(bucket).await?)
+    }
+
+    /// Puts the names in `bucket` on disk. A power loss keeps a name, and a folder made for it, only once the folder
+    /// that holds each is on disk: the bucket, the store, and the home the store is in. An upload is answered, and an
+    /// object is reported as held, only after this. A name this fails for stays where it is, because a reference may
+    /// already point at that object; it is held once a later sync succeeds.
+    async fn lasting(&self, bucket: Bucket) -> io::Result<()> {
+        for folder in self.root.join(bucket.folder()).ancestors().take(3) {
+            File::open(folder).await?.sync_all().await?;
+        }
+        Ok(())
+    }
+
+    async fn clear_partial(&self) -> io::Result<()> {
+        match fs::remove_dir_all(self.root.join(PARTIAL)).await {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    async fn list(&self, bucket: Bucket) -> io::Result<Vec<Object>> {
+        let mut entries = match fs::read_dir(self.root.join(bucket.folder())).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut objects = Vec::new();
+        while let Some(entry) = entries.next_entry().await? {
+            let kept = entry.metadata().await?;
+            let modified = kept
+                .modified()?
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs().cast_signed());
+            objects.push(Object {
+                key: entry.file_name().to_string_lossy().into_owned(),
+                size: kept.len(),
+                modified,
+            });
+        }
+        Ok(objects)
+    }
+}
+
+/// The address a client sends the bytes of a signed transfer to. A path under [`STREAMED`] is on the core the client
+/// already talks to, whose `/api/lina` is at `api`; anything else must be an address in full, so an answer cannot
+/// name another host by a path such as `//host/`. The signature is the whole credential: a client sends neither
+/// address its core token.
+pub fn transfer_address(api: &str, url: &str) -> Result<Url, url::ParseError> {
+    if !url.starts_with(STREAMED) {
+        return Url::parse(url);
+    }
+    let under_api = &url[API.len()..];
+    Url::parse(&format!("{}{under_api}", api.trim_end_matches('/')))
 }
 
 fn object(contents: &str) -> Result<Object, LargeFilesError> {
@@ -638,6 +971,170 @@ mod tests {
         drop(lf.using_all([a, b]).await);
         for sha in [a, b] {
             assert!(!lf.delete_if_unpinned(Bucket::Files, &sha.to_string()).await.unwrap());
+        }
+    }
+
+    struct Kept(LargeFiles, PathBuf);
+
+    impl Kept {
+        fn new(name: &str) -> Self {
+            let home = std::env::temp_dir().join(format!("lina-large-files-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(&home).unwrap();
+            let root = home.join(FOLDER);
+            Self(LargeFiles::built_in(root.clone()), root)
+        }
+        fn home(&self) -> &std::path::Path { self.1.parent().unwrap() }
+        /// A folder that cannot be opened cannot be synced; the folders in it still take files.
+        fn home_opens(&self, opens: bool) {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = if opens { 0o700 } else { 0o300 };
+            std::fs::set_permissions(self.home(), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        fn store(&self) -> &BuiltIn { self.0.streamed().unwrap() }
+        fn names(&self, folder: &str) -> Vec<String> {
+            std::fs::read_dir(self.1.join(folder)).into_iter().flatten().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+        }
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            self.home_opens(true);
+            let _ = std::fs::remove_dir_all(self.home());
+        }
+    }
+
+    fn sha_of(bytes: &[u8]) -> Sha256 { Sha256(sha2_0_11::Sha256::digest(bytes).into()) }
+
+    type Chunk = Result<&'static [u8], ()>;
+
+    async fn take(kept: &Kept, sha256: &Sha256, size: u64, chunks: Vec<Chunk>) -> Result<(), TakeError> {
+        kept.store().take(Bucket::Files, sha256, size, &mut futures_util::stream::iter(chunks)).await
+    }
+
+    #[tokio::test]
+    async fn the_built_in_store_keeps_only_the_bytes_an_upload_was_signed_for() {
+        let kept = Kept::new("take");
+        let (film, sha) = (&b"a film in two parts"[..], sha_of(b"a film in two parts"));
+        let size = film.len() as u64;
+        let nothing = |kept: &Kept| assert_eq!((kept.names("files"), kept.names("partial")), (Vec::<String>::new(), vec![]));
+        assert!(!kept.0.holds(Bucket::Files, &sha, size).await.unwrap());
+
+        for other in [vec![Ok(&b"a film in two parts"[..18]), Ok(&b"!"[..])], vec![Ok(&film[..10])], vec![Ok(film), Ok(&b"!"[..])]] {
+            assert!(matches!(take(&kept, &sha, size, other).await, Err(TakeError::Differs)));
+            nothing(&kept);
+        }
+        assert!(matches!(take(&kept, &sha, size, vec![Ok(&film[..10]), Err(())]).await, Err(TakeError::Interrupted)));
+        nothing(&kept);
+        assert!(!kept.0.holds(Bucket::Files, &sha, size).await.unwrap());
+
+        take(&kept, &sha, size, vec![Ok(&film[..10]), Ok(&film[10..])]).await.unwrap();
+        assert_eq!((kept.names("files"), kept.names("partial")), (vec![sha.to_string()], vec![]));
+        assert!(kept.0.holds(Bucket::Files, &sha, size).await.unwrap());
+        assert!(!kept.0.holds(Bucket::Brain, &sha, size).await.unwrap());
+        assert!(matches!(kept.0.holds(Bucket::Files, &sha, size + 1).await, Err(LargeFilesError::SizeMismatch)));
+        let listed = kept.0.list(Bucket::Files).await.unwrap();
+        assert_eq!(listed.iter().map(|o| (o.key.as_str(), o.size)).collect::<Vec<_>>(), [(sha.to_string().as_str(), size)]);
+        assert!(listed[0].modified > 0 && kept.0.list(Bucket::Brain).await.unwrap().is_empty());
+        let (_, held) = kept.store().open(Bucket::Files, &sha).await.unwrap().unwrap();
+        assert!(held == size && kept.store().open(Bucket::Brain, &sha).await.unwrap().is_none());
+
+        kept.0.delete(Bucket::Files, &sha.to_string()).await.unwrap();
+        kept.0.delete(Bucket::Files, &sha.to_string()).await.unwrap();
+        assert!(!kept.0.holds(Bucket::Files, &sha, size).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_start_removes_the_unfinished_uploads_a_stopped_core_left() {
+        let mut kept = Kept::new("partial");
+        kept.0.clear_unfinished().await.unwrap();
+        std::fs::create_dir_all(kept.1.join("partial")).unwrap();
+        std::fs::write(kept.1.join("partial/left"), b"half a film").unwrap();
+        let (film, sha) = (&b"a whole film"[..], sha_of(b"a whole film"));
+        take(&kept, &sha, 12, vec![Ok(film)]).await.unwrap();
+        kept.0.clear_unfinished().await.unwrap();
+        assert_eq!((kept.names("files"), kept.names("partial")), (vec![sha.to_string()], vec![]));
+    }
+
+    #[tokio::test]
+    async fn an_object_is_answered_for_and_held_only_once_its_name_is_on_disk() {
+        let kept = Kept::new("unsynced");
+        let (film, sha) = (&b"a film to keep"[..], sha_of(b"a film to keep"));
+        let size = film.len() as u64;
+        let refused = async || matches!(take(&kept, &sha, size, vec![Ok(film)]).await, Err(TakeError::Folder(_)));
+        let held = async || kept.0.holds(Bucket::Files, &sha, size).await;
+        let left = || (kept.names("files"), kept.names("partial"));
+
+        kept.home_opens(false);
+        assert!(refused().await, "the store's folders are new and the home that names them is not synced");
+        assert_eq!(left(), (vec![sha.to_string()], vec![]), "the bytes have their name");
+        assert!(matches!(held().await, Err(LargeFilesError::Folder(_))), "and no reference may be recorded to it");
+
+        kept.home_opens(true);
+        assert!(held().await.unwrap(), "a name left by an upload that was not answered is held once it is on disk");
+        take(&kept, &sha, size, vec![Ok(film)]).await.unwrap();
+
+        kept.home_opens(false);
+        assert!(refused().await, "the same bytes again are not answered for either");
+        assert!(held().await.is_err());
+        kept.home_opens(true);
+        assert!(held().await.unwrap(), "the object the first upload was answered for stays");
+        assert_eq!(left(), (vec![sha.to_string()], vec![]));
+    }
+
+    fn query(address: &str) -> &str { address.split_once('?').unwrap().1 }
+
+    #[test]
+    fn a_signed_path_admits_only_the_request_it_was_signed_for() {
+        let (kept, other) = (Kept::new("sign"), Kept::new("sign-other"));
+        let (store, now) = (kept.store(), now());
+        let (sha, sha_1): (Sha256, Sha256) = (SHA.parse().unwrap(), SHA_1.parse().unwrap());
+        let film = || Transfer::Get { media_type: "video/mp4".into() };
+        let get = store.address(Bucket::Files, &sha, &film(), now);
+        let put = store.address(Bucket::Files, &sha, &Transfer::Put { size: 9_000_000 }, now);
+        assert!(get.starts_with(&format!("/api/lina/large-files/files/{SHA}?expires=")), "{get}");
+        assert_eq!(store.admits("GET", Bucket::Files, &sha, query(&get)), Ok(film()));
+        assert_eq!(store.admits("PUT", Bucket::Files, &sha, query(&put)), Ok(Transfer::Put { size: 9_000_000 }));
+
+        let life = ADDRESS_LIFE.as_secs().cast_signed();
+        let later = get.replace(&(now.timestamp() + life).to_string(), &(now.timestamp() + life + 1).to_string());
+        let longer = put.replace("size=9000000", "size=9000001");
+        assert!(later != get && longer != put);
+        for (method, bucket, hash, query, why) in [
+            ("PUT", Bucket::Files, &sha, query(&get), "a read used to write"),
+            ("GET", Bucket::Files, &sha, query(&put), "a write used to read"),
+            ("HEAD", Bucket::Files, &sha, query(&get), "another method"),
+            ("GET", Bucket::Brain, &sha, query(&get), "another bucket"),
+            ("GET", Bucket::Files, &sha_1, query(&get), "another hash"),
+            ("GET", Bucket::Files, &sha, query(&later), "a longer life"),
+            ("PUT", Bucket::Files, &sha, query(&longer), "another size"),
+            ("GET", Bucket::Files, &sha, &query(&get).replace("mp4", "webm"), "another type"),
+            ("GET", Bucket::Files, &sha, query(&get).rsplit_once("&signature=").unwrap().0, "no signature"),
+            ("GET", Bucket::Files, &sha, "", "no query"),
+        ] {
+            assert_eq!(store.admits(method, bucket, hash, query), Err(Denied::Signature), "{why}");
+        }
+        assert_eq!(other.store().admits("GET", Bucket::Files, &sha, query(&get)), Err(Denied::Signature), "another core's key");
+
+        let (hour_ago, long_ago) = (now - ADDRESS_LIFE, now - ADDRESS_LIFE * 2);
+        for signed_at in [hour_ago, long_ago] {
+            let old = store.address(Bucket::Files, &sha, &film(), signed_at);
+            assert_eq!(store.admits("GET", Bucket::Files, &sha, query(&old)), Err(Denied::Expired));
+            assert_eq!(store.admits("PUT", Bucket::Files, &sha, query(&old)), Err(Denied::Signature));
+        }
+    }
+
+    #[test]
+    fn a_transfer_goes_to_the_core_only_for_a_path_of_its_built_in_store() {
+        let path = format!("/api/lina/large-files/files/{SHA}?expires=1&size=2&signature=3");
+        for core in ["http://core.example:8600/api/lina", "http://core.example:8600/api/lina/"] {
+            assert_eq!(transfer_address(core, &path).unwrap().as_str(), format!("http://core.example:8600{path}"));
+        }
+        assert_eq!(transfer_address("https://lina.example/home/api/lina", &path).unwrap().as_str(), format!("https://lina.example/home{path}"));
+        let external = format!("https://store.example.com/files/{SHA}?X-Amz-Signature=0");
+        assert_eq!(transfer_address("http://core.example:8600/api/lina", &external).unwrap().as_str(), external);
+        for elsewhere in [format!("//store.example.com{path}"), "/api/lina/agents".into(), "/files/x".into(), format!("large-files/files/{SHA}"), String::new()] {
+            assert!(transfer_address("http://core.example:8600/api/lina", &elsewhere).is_err(), "{elsewhere}");
         }
     }
 }

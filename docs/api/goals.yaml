@@ -327,7 +327,7 @@ components:
         source: {type: string}
         current: {type: object, additionalProperties: false, required: [version, records], properties: {version: {type: string}, records: {type: array, items: {$ref: '#/components/schemas/ViewRecord'}}}}
         attempted: {$ref: '#/components/schemas/ViewChange'}
-    LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string}, expires_at: {type: integer}}}
+    LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file.'}, expires_at: {type: integer}}}
     CoreReportSummary:
       type: object
       additionalProperties: false
@@ -509,4 +509,4 @@ components:
     ForgeBranches: {type: object, additionalProperties: false, required: [default, branches], properties: {default: {type: string, nullable: true}, branches: {type: array, items: {$ref: '#/components/schemas/ForgeBranch'}}}}
     ForgeBranch: {type: object, additionalProperties: false, required: [name, head], properties: {name: {type: string}, head: {$ref: '#/components/schemas/CommitId'}}}
     LargeFileAsk: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
-    Upload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Upload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
