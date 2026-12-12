@@ -497,4 +497,42 @@ mod tests {
         );
         assert!(admitted(&s3, &Method::GET, &object, &uri).is_err());
     }
+
+    #[tokio::test]
+    async fn no_reference_is_recorded_to_an_object_whose_name_cannot_be_put_on_disk() {
+        use sha2_0_11::Digest as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = std::env::temp_dir().join(format!("lina-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let files = home.join("large-files/files");
+        std::fs::create_dir_all(&files).unwrap();
+        let film = b"a film a stopped core left";
+        let ask = Ask {
+            sha256: Sha256(sha2_0_11::Sha256::digest(film).into()),
+            size: film.len() as u64,
+        };
+        std::fs::write(files.join(ask.sha256.to_string()), film).unwrap();
+        let large_files = LargeFiles::built_in(home.join("large-files"));
+        let asked = async || {
+            check_or_upload(&large_files, Bucket::Files, &ask, For::Machine, "film.mp4")
+                .await
+                .map(|upload| upload.map(|answer| answer.status()))
+                .map_err(|refusal| refusal.code)
+        };
+        // A folder that cannot be opened cannot be synced.
+        let home_mode = |mode| {
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+
+        home_mode(0o300);
+        let unsynced = asked().await;
+        home_mode(0o700);
+        assert_eq!(unsynced, Err("large_files_error"));
+        assert_eq!(
+            asked().await,
+            Ok(None),
+            "held: the caller records the reference"
+        );
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 }

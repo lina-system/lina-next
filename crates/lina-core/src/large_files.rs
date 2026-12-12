@@ -435,6 +435,7 @@ impl LargeFiles {
     }
 
     /// An external store vouches for the hash with its own checksum; the built-in store only ever keeps bytes it hashed itself.
+    /// A caller records a reference to an object this reports as held, so the built-in store first puts its name on disk.
     pub async fn holds(
         &self,
         bucket: Bucket,
@@ -445,7 +446,12 @@ impl LargeFiles {
             Backend::S3(s3) => s3.holds(bucket, sha256, size).await,
             Backend::BuiltIn(built_in) => match fs::metadata(built_in.object(bucket, sha256)).await
             {
-                Ok(kept) if kept.len() == size => Ok(true),
+                Ok(kept) if kept.len() == size => {
+                    // The name can be newer than its folders' last sync: an upload not answered yet, one whose sync
+                    // failed, or one a stopped core left.
+                    built_in.lasting(bucket).await?;
+                    Ok(true)
+                }
                 Ok(_) => Err(LargeFilesError::SizeMismatch),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
                 Err(error) => Err(error.into()),
@@ -654,9 +660,19 @@ impl BuiltIn {
         }
         // On disk before it has its name, so a crash cannot leave a short file under a sha256.
         file.sync_all().await?;
-        let kept = self.object(bucket, sha256);
         fs::create_dir_all(self.root.join(bucket.folder())).await?;
-        fs::rename(&partial.0, kept).await?;
+        fs::rename(&partial.0, self.object(bucket, sha256)).await?;
+        Ok(self.lasting(bucket).await?)
+    }
+
+    /// Puts the names in `bucket` on disk. A power loss keeps a name, and a folder made for it, only once the folder
+    /// that holds each is on disk: the bucket, the store, and the home the store is in. An upload is answered, and an
+    /// object is reported as held, only after this. A name this fails for stays where it is, because a reference may
+    /// already point at that object; it is held once a later sync succeeds.
+    async fn lasting(&self, bucket: Bucket) -> io::Result<()> {
+        for folder in self.root.join(bucket.folder()).ancestors().take(3) {
+            File::open(folder).await?.sync_all().await?;
+        }
         Ok(())
     }
 
@@ -962,9 +978,18 @@ mod tests {
 
     impl Kept {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("lina-large-files-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
+            let home = std::env::temp_dir().join(format!("lina-large-files-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(&home).unwrap();
+            let root = home.join(FOLDER);
             Self(LargeFiles::built_in(root.clone()), root)
+        }
+        fn home(&self) -> &std::path::Path { self.1.parent().unwrap() }
+        /// A folder that cannot be opened cannot be synced; the folders in it still take files.
+        fn home_opens(&self, opens: bool) {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = if opens { 0o700 } else { 0o300 };
+            std::fs::set_permissions(self.home(), std::fs::Permissions::from_mode(mode)).unwrap();
         }
         fn store(&self) -> &BuiltIn { self.0.streamed().unwrap() }
         fn names(&self, folder: &str) -> Vec<String> {
@@ -973,7 +998,10 @@ mod tests {
     }
 
     impl Drop for Kept {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.1); }
+        fn drop(&mut self) {
+            self.home_opens(true);
+            let _ = std::fs::remove_dir_all(self.home());
+        }
     }
 
     fn sha_of(bytes: &[u8]) -> Sha256 { Sha256(sha2_0_11::Sha256::digest(bytes).into()) }
@@ -1026,6 +1054,32 @@ mod tests {
         take(&kept, &sha, 12, vec![Ok(film)]).await.unwrap();
         kept.0.clear_unfinished().await.unwrap();
         assert_eq!((kept.names("files"), kept.names("partial")), (vec![sha.to_string()], vec![]));
+    }
+
+    #[tokio::test]
+    async fn an_object_is_answered_for_and_held_only_once_its_name_is_on_disk() {
+        let kept = Kept::new("unsynced");
+        let (film, sha) = (&b"a film to keep"[..], sha_of(b"a film to keep"));
+        let size = film.len() as u64;
+        let refused = async || matches!(take(&kept, &sha, size, vec![Ok(film)]).await, Err(TakeError::Folder(_)));
+        let held = async || kept.0.holds(Bucket::Files, &sha, size).await;
+        let left = || (kept.names("files"), kept.names("partial"));
+
+        kept.home_opens(false);
+        assert!(refused().await, "the store's folders are new and the home that names them is not synced");
+        assert_eq!(left(), (vec![sha.to_string()], vec![]), "the bytes have their name");
+        assert!(matches!(held().await, Err(LargeFilesError::Folder(_))), "and no reference may be recorded to it");
+
+        kept.home_opens(true);
+        assert!(held().await.unwrap(), "a name left by an upload that was not answered is held once it is on disk");
+        take(&kept, &sha, size, vec![Ok(film)]).await.unwrap();
+
+        kept.home_opens(false);
+        assert!(refused().await, "the same bytes again are not answered for either");
+        assert!(held().await.is_err());
+        kept.home_opens(true);
+        assert!(held().await.unwrap(), "the object the first upload was answered for stays");
+        assert_eq!(left(), (vec![sha.to_string()], vec![]));
     }
 
     fn query(address: &str) -> &str { address.split_once('?').unwrap().1 }
