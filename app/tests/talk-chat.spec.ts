@@ -243,7 +243,7 @@ test.describe("turn controls, approvals and secret writes", () => {
     test("the approvals' to-do cards read what is being approved, in words", async ({ page }, info) => {
       const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
       const base = { kind: "todo" as const, state: "not_started" as const, detail: [] as string[], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null };
-      const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, went_ahead: false, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
+      const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
       const make = (id: string, title: string, approval: NonNullable<TodoItem["todo"]["approval"]>): TodoItem => ({ ...base, id, title, todo: { ...asked, approval } });
       const TODOS = [
         make("ap-del", "secret_delete", approvalOf("secret-delete")),

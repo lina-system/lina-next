@@ -81,7 +81,18 @@ macro_rules! item_select {
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer, 'note', w.note,
                           'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by,
-                          'judgement', w.judgement,
+                          'judgement', w.judgement, 'assignedAgent', w.assigned_agent,
+                          'prepared', CASE WHEN w.prepared IS NOT NULL THEN jsonb_build_object(
+                              'line', w.prepared -> 'line', 'needs', w.prepared -> 'needs',
+                              'by', w.prepared -> 'by', 'at', w.prepared -> 'at',
+                              'results', CASE WHEN jsonb_typeof(w.prepared -> 'file') = 'object' THEN coalesce(
+                                  (SELECT jsonb_build_object('kind', 'desk', 'repo', a.repo,
+                                          'path', t.goal_id::text || '/' || a.name)
+                                   FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
+                                   WHERE a.run_id = (w.prepared #>> '{file,run}')::uuid
+                                       AND a.name = w.prepared #>> '{file,name}' AND a.commit IS NOT NULL),
+                                  jsonb_build_object('kind', 'artifact', 'run', w.prepared #> '{file,run}',
+                                                     'name', w.prepared #> '{file,name}')) END) END,
                           -- It went ahead on its recommendation and no answer of the person's replaced that yet: in its
                           -- goal's session (open), or ended by the core in a conversation (lina#709). The gate (an
                           -- approval, a matching of accounts) never goes ahead: todos_gated_wait's own terms.

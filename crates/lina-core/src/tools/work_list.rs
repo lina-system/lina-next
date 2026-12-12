@@ -10,18 +10,20 @@ use crate::store::{AgentId, Transaction};
 const LINES: i64 = 20;
 const BUDGET: usize = 16_000;
 const LINE: usize = 180;
+const RECORD: usize = 180;
 const WATCHES: &str = "SELECT EXISTS (SELECT FROM world.person WHERE watch_agent = $1)";
 
 const TODOS: &str = "SELECT i.item_id::text, i.title, w.options,
         CASE WHEN g.goal_id IS NULL THEN 'your conversation'
              ELSE 'goal \"' || g.title || '\" (' || g.goal_id::text || ')'
                   || coalesce(', task ' || t.n::text, '') END,
-        to_char(i.due, 'YYYY-MM-DD'), w.opened_by, w.state = 'open', count(*) OVER ()
+        to_char(i.due, 'YYYY-MM-DD'), w.opened_by, w.state = 'open', count(*) OVER (),
+        w.keeper, w.assigned_agent, w.prepared ->> 'line'
     FROM goals.items i
     JOIN goals.todos w ON w.todo_id = i.item_id
     LEFT JOIN goals.goals g ON g.goal_id = i.goal_id
     LEFT JOIN goals.tasks t ON t.task_id = i.task_id
-    WHERE i.kind = 'todo' AND i.agent = $1
+    WHERE i.kind = 'todo' AND (i.agent = $1 OR (w.assigned_agent = $1 AND w.state = 'open'))
       AND (w.state = 'open'
            OR ($2::int IS NOT NULL AND i.since >= now() - make_interval(days => $2::int)))
     ORDER BY w.state <> 'open',
@@ -101,7 +103,7 @@ async fn list(
     );
     let todo_rows = tx.query(TODOS, &[&agent.as_str(), &closed_days]).await?;
     let total_todos: i64 = todo_rows.first().map(|r| r.get(7)).unwrap_or(0);
-    let todos: Vec<String> = todo_rows.iter().map(todo_line).collect();
+    let todos: Vec<String> = todo_rows.iter().map(|row| todo_line(row, agent)).collect();
     let goal_rows = tx
         .query(GOALS, &[&agent.as_str(), &every, &done_days])
         .await?;
@@ -117,7 +119,7 @@ async fn list(
     Ok(value)
 }
 
-fn todo_line(row: &Row) -> String {
+fn todo_line(row: &Row, me: &AgentId) -> String {
     let (id, what, place, by): (String, String, String, String) =
         (row.get(0), row.get(1), row.get(3), row.get(5));
     let (options, due): (Vec<String>, Option<String>) = (row.get(2), row.get(4));
@@ -130,6 +132,19 @@ fn todo_line(row: &Row) -> String {
         line.push_str(&format!(" Due: {due}."));
     }
     line.push_str(&format!(" Opened by {by}."));
+    let (keeper, assigned, prepared): (String, Option<String>, Option<String>) =
+        (row.get(8), row.get(9), row.get(10));
+    // The assignment and the prepared line have room of their own: a to-do under a goal fills the line by itself, and
+    // cut with it they would be the first to go (lina#60).
+    let mut record = String::new();
+    if keeper != me.as_str() {
+        record.push_str(&format!(" Kept by {keeper}, assigned to you."));
+    } else if let Some(assigned) = assigned {
+        record.push_str(&format!(" Assigned to {assigned}."));
+        if let Some(prepared) = prepared {
+            record.push_str(&format!(" Prepared: {prepared}"));
+        }
+    }
     // Keep the closed suffix intact when truncating so a closed to-do never reads as open.
     let mark = if row.get::<_, bool>(6) {
         ""
@@ -140,6 +155,7 @@ fn todo_line(row: &Row) -> String {
         .chars()
         .take(LINE.saturating_sub(mark.chars().count()))
         .collect();
+    out.extend(record.chars().take(RECORD));
     out.push_str(mark);
     out
 }

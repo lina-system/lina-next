@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
-    refuse,
+    refuse, refuse_unserved,
 };
 use crate::goals::run_skills;
 use crate::goals::session;
@@ -369,16 +369,7 @@ async fn takers(
         let row = talk::agent(tx, agent).await?;
         store::scope(tx, own).await?;
         let Some(row) = row else {
-            let all = goals::agents(tx).await?;
-            let list = all
-                .into_iter()
-                .filter_map(|a| a.model.map(|_| a.id))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return refuse(format!(
-                "the core serves no agent '{}'; it serves: {list}",
-                agent.as_str()
-            ));
+            return refuse_unserved(tx, agent).await;
         };
         takers.push(Some((agent.clone(), row, goal_chat(tx, own).await?)));
     }

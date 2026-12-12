@@ -16,7 +16,7 @@ describe("one approval, one line on every surface", () => {
   const approval = approvalOf("secret-share"), text = approval.words.text;
   const row = (id: string, goal_id: string | null): TodoItem => ({
     id, kind: "todo", title: "secret_share", state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id, task_id: null, conversation_id: null, due: null,
-    todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, went_ahead: false, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval },
+    todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval },
   });
 
   test("the list row and the item detail", async () => {

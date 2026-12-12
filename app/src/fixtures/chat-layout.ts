@@ -13,7 +13,7 @@ const CODE = "```sh\n$ restic snapshots --latest 3\nID        Time              
 
 const todo = (id: string, agent: string, since: number, title: string, fields: Partial<TodoItem["todo"]>, state: TodoItem["state"] = "waiting"): TodoItem => ({
   id, kind: "todo", title, state, detail: [], since, line: "", agent, doer: null, on_person: state !== "done", goal_id: null, task_id: null, conversation_id: null, due: null,
-  todo: { options: [], recommend: "", reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "agent", judgement: true, went_ahead: false, endable: false, ...fields },
+  todo: { options: [], recommend: "", reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "agent", judgement: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, ...fields },
 });
 
 // `other` is a second agent with a newer waiting approval of its own: this chat still docks its own.
