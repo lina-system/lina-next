@@ -74,7 +74,9 @@ macro_rules! undelivered {
 }
 
 const SAID: &str = concat!(
-    "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid) WHERE ",
+    // A message told again keeps each turn it was told to before in `tried` (crate::talk::attempts).
+    "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid)
+        || CASE WHEN native ? 'told' THEN jsonb_build_object('tried', coalesce(native -> 'tried', '[]') || jsonb_build_array(native -> 'told')) ELSE '{}' END WHERE ",
     undelivered!("'failed', 'interrupted'"),
     " RETURNING message_id, content, turn_id) SELECT told.message_id, told.content,
         (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ? 'forwarded'

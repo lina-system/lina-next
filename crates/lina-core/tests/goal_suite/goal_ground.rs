@@ -27,6 +27,7 @@ async fn seed_goal(name: &str) -> (Database, Store, GoalId, Vec<(i64, &'static s
             todo: None,
             message: None,
             why: None,
+            turn: None,
         };
         shared(&s, async |tx| goals::decision_add(tx, goal, dec).await).await;
         if tier == 3 {

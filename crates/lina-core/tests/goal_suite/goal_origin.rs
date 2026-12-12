@@ -36,6 +36,7 @@ async fn every_reader_of_a_goal_names_who_made_each_decision() {
             todo: None,
             message: None,
             why: None,
+            turn: None,
         };
         goals::decision_add(tx, goal, chosen).await?;
         goals::went_ahead(tx, goal, wood, WOOD, "Oak", false).await?;

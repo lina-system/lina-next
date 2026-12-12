@@ -829,6 +829,9 @@ async fn setup(
         Kind::Goal => skills::library_note(tx, &services.home, turn, &role).await?,
     }
     session::note(tx, turn, kind, &timezone).await?;
+    if kind == Kind::Goal {
+        super::attempts::note(tx, turn, &timezone).await?;
+    }
     let mut head = format!(
         "{}\n{}",
         prompt::calendar(today, &timezone),

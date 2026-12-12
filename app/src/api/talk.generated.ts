@@ -190,6 +190,7 @@ export interface components {
                 }[];
                 id: string;
                 kind_label?: components["schemas"]["KindLabel"];
+                outcome?: components["schemas"]["GoalOutcome"];
                 /** @description On the owner's message only: its pictures, files and references in the order they were sent. Its text is text and its forwarded text is on its own row. Absent on a message stored before the core kept them. */
                 parts?: components["schemas"]["MessagePart"][];
                 question?: {
@@ -288,6 +289,34 @@ export interface components {
             seq: number;
             session_id: string;
             ts: number;
+        };
+        /** @description On the owner's message a goal's turn read: what came of its instruction in that goal (lina#827), with the attempts of the messages that retry it or that it retries. Read from what the store holds, never from the words. Saved is not done: a task is in results only once its newest run was verified and its files are kept. No tool, argument or result of a call is shown. */
+        GoalOutcome: {
+            /** @description Each goal turn that read the instruction, in order, and how it ended: a failed or interrupted attempt is not one that finished. */
+            attempts: {
+                /** @enum {string} */
+                state: "queued" | "running" | "complete" | "failed" | "interrupted";
+            }[];
+            /** Format: uuid */
+            goal: string;
+            /** @description The tasks among those added whose newest run was proven or accepted and keeps files, with the names of those files. */
+            results: {
+                files: string[];
+                n: number;
+                title: string;
+            }[];
+            /** @description The plan changes those turns saved in the goal. */
+            saved: {
+                added: {
+                    n: number;
+                    title: string;
+                }[];
+                /** @description How many decisions they recorded. */
+                decided: number;
+                dropped: number[];
+            };
+            /** @description Some call of an attempt may or may not have run: neither saved nor not saved can be said of it. */
+            uncertain: boolean;
         };
         KindLabel: string;
         MessageFile: {
@@ -488,6 +517,11 @@ export interface components {
             id?: string;
             /** @description At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
             parts: components["schemas"]["TalkPart"][];
+            /**
+             * Format: uuid
+             * @description The id of an earlier message of the person's in the same conversation, which this new message tries again (lina#827): one instruction with it. A goal's turn that reads the new message is told what every earlier attempt at that instruction saved, and its plan does not add again a task an attempt saved under the same title, nor a decision of the same words. Without retry_of a message is a new instruction, whatever its words. A message with retry_of is never steered into a running turn. A retry_of that names no message of the person's in this conversation is refused with 409 retry_of_unknown, and nothing is stored.
+             */
+            retry_of?: string;
         };
         TalkScreenCapture: {
             /**

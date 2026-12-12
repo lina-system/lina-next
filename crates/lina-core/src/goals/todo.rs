@@ -524,6 +524,7 @@ pub async fn todo_close(
                 todo: Some(todo),
                 message,
                 why: corrected.as_deref(),
+                turn: None,
             };
             decision_add(tx, goal, decision).await?;
         }
@@ -611,6 +612,7 @@ pub async fn went_ahead(
         todo: Some(todo),
         message: None,
         why: Some("nobody answered"),
+        turn: None,
     };
     decision_add(tx, goal, decision).await
 }

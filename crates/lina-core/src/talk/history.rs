@@ -8,14 +8,16 @@ use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::attempts;
 use super::run::tool_call;
 use super::{AGENT, CONVERSATION};
+use crate::goals;
 use crate::model::Call;
 use crate::permissions::words::{self, Words};
 use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::frames::Found;
-use crate::talk::point::Pointer;
+use crate::talk::point::{Pointer, PointerKind};
 use crate::talk::references::Kind;
 use crate::talk::running::Running;
 use crate::tools::Tools;
@@ -245,6 +247,9 @@ pub(crate) struct Entry {
     /// On an assistant message only: the tool calls its turn made before it, which the history shows as steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<Used>>,
+    /// On the owner's message a goal's turn read: what came of it in that goal (crate::talk::attempts::outcome).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<Value>,
 }
 
 /// The app conversation's messages in the order they were said, or None when the core serves no such agent: the
@@ -332,7 +337,34 @@ async fn shown(
         reply = draft(transaction, &session, &messages, streamed).await?;
     }
     with_tools(transaction, agent, &session, tools, &mut messages).await?;
+    with_outcomes(transaction, agent, conversation, &mut messages).await?;
     Ok((messages, reply))
+}
+
+/// Puts on each of the owner's messages a goal's turn may have read what came of it (lina#827): every one in a goal's
+/// conversation, and those of the chat that point at a goal.
+async fn with_outcomes(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    messages: &mut [Entry],
+) -> Result<(), StoreError> {
+    let of_goal = goals::session::of_conversation(transaction, conversation)
+        .await?
+        .is_some();
+    for entry in messages
+        .iter_mut()
+        .filter(|e| e.role == "user" && e.text.is_some())
+    {
+        let points = entry
+            .pointer
+            .as_ref()
+            .is_some_and(|p| p.kind == PointerKind::Item);
+        if of_goal || points {
+            entry.outcome = attempts::outcome(transaction, agent, entry.message_id).await?;
+        }
+    }
+    Ok(())
 }
 
 fn says_running(messages: &[Entry]) -> bool {
@@ -429,6 +461,7 @@ pub(crate) async fn entries(
                 text: sent.as_ref().map(|sent| sent.text.clone()),
                 parts: sent.map(|sent| sent.parts),
                 tools: None,
+                outcome: None,
             }
         })
         .collect())

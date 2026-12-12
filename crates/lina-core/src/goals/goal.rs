@@ -54,8 +54,8 @@ const LINE_SET: &str = "WITH g AS (UPDATE goals.goals SET line = $2 WHERE goal_i
          t AS (UPDATE goals.tasks SET line = $2 WHERE task_id = $1 RETURNING 'task', goal_id),
          w AS (UPDATE goals.todos SET line = $2 WHERE todo_id = $1 RETURNING 'todo', goal_id)
     SELECT * FROM g UNION ALL SELECT * FROM t UNION ALL SELECT * FROM w";
-const DECISION_ADD: &str = "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why)
-    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8 FROM goals.goals WHERE goal_id = $1";
+const DECISION_ADD: &str = "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why, turn_id)
+    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8, $9 FROM goals.goals WHERE goal_id = $1";
 const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND todo_id IS NULL AND message_id = $2 AND sentence = $3)";
 
@@ -348,6 +348,8 @@ pub struct Decision<'a> {
     pub todo: Option<TodoId>,
     pub message: Option<i64>,
     pub why: Option<&'a str>,
+    /// The goal turn that records it, none outside a turn (lina#827).
+    pub turn: Option<Uuid>,
 }
 
 /// Records one decision and marks the goal changed, deduplicating a person sentence from the same message.
@@ -379,6 +381,7 @@ pub async fn decision_add(
             &decision.todo.map(|t| t.0),
             &decision.message,
             &decision.why,
+            &decision.turn,
         ],
     )
     .await?;
