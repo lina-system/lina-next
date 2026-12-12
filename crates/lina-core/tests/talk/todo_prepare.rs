@@ -437,3 +437,120 @@ async fn a_to_do_merged_by_same_as_takes_the_new_assigned_agent_and_leaves_the_e
         "{listed:?}"
     );
 }
+
+const KEPT: [&str; 20] = [
+    "견적은 320,000원으로 받아 뒀어요.",
+    "계약금 3200000원 송금만 남았어요.",
+    "3분기 매출 1억 2천만 원 기준으로 표를 만들었어요.",
+    "재고 1,250개 중 300개 발주서를 써 뒀어요.",
+    "12월 18일 발매로 일정표를 짰어요.",
+    "2026-12-18 발매로 일정표를 짰어요.",
+    "12월 18일 15:00 회의 자료를 준비했어요.",
+    "후보 3곳을 비교해 표로 정리했어요.",
+    "응답 시간을 41% 줄인 안을 준비했어요.",
+    "용량 500GB 요금제로 견적을 받았어요.",
+    "PR 812 머지 기다리는 중",
+    "#812 건의 답장을 써 뒀어요.",
+    "이슈 812의 답장을 써 뒀어요.",
+    "T4 카드에 견적을 붙였어요.",
+    "t12 결과를 정리했어요.",
+    "9e26097a 기준으로 정리했어요.",
+    "20261212001 건을 정리했어요.",
+    "The draft is ready for your review.",
+    "거래처 세 곳에 보낼 견적 비교표 초안을 모두 마쳤고 보내기만 남았어요.",
+    "거래처 세 곳에 보낼 견적 비교표 초안을 모두 마쳤고 보내는 일만 남았어요.",
+];
+const BOOKKEEPING: [&str; 6] = [
+    "3번 작업의 초안을 끝냈어요.",
+    "2번 실행에서 표를 뽑았어요.",
+    "실행 3회 만에 초안을 맞췄어요.",
+    "세 번째 시도에서 견적서를 받았어요.",
+    "다섯 번 돌려서 표를 맞췄어요.",
+    "Task 3 finished after 2 attempts.",
+];
+const TWO_SENTENCES: [&str; 2] = [
+    "초안을 끝냈어요. 보내기만 남았어요.",
+    "초안을 끝냈어요.\n보내기만 남았어요.",
+];
+
+fn prepares(prefix: &str, todo: &str, lines: &[&str]) -> Reply {
+    Reply::Calls(
+        lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                (
+                    format!("{prefix}{i}"),
+                    "todo_prepare".to_owned(),
+                    json!({"todo": todo, "line": line}),
+                )
+            })
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn todo_prepare_refuses_a_line_that_numbers_a_task_or_run_or_counts_attempts_and_keeps_the_record()
+ {
+    let db = agents("talk_todo_prepare_line", &["alpha", "beta"]);
+    let t = open_todo_why(&db, "alpha", WHAT, "The order waits on it.", None, &[]).await;
+    assign(&db, t, "beta").await;
+    let t_id = t.to_string();
+    let r = vec![
+        prepares("a", &t_id, &KEPT[..10]),
+        says("Prepared."),
+        prepares("b", &t_id, &KEPT[10..]),
+        says("Prepared."),
+        call1("last", "todo_prepare", json!({"todo": t_id, "line": LINE})),
+        says("Prepared."),
+        prepares("r", &t_id, &BOOKKEEPING),
+        says("Refused."),
+        prepares("s", &t_id, &TWO_SENTENCES),
+        says("Refused."),
+    ];
+    let (m, core) = run(&db, r);
+    for words in [
+        "Prepare the review.",
+        "Go on.",
+        "Now the short one.",
+        "Now try the plan's own numbers.",
+        "And two sentences.",
+    ] {
+        post(&core, "beta", words).await;
+    }
+    let sent = m.requests();
+    for (prefix, lines) in [("a", &KEPT[..10]), ("b", &KEPT[10..])] {
+        for (i, line) in lines.iter().enumerate() {
+            assert_eq!(
+                res_in(&sent, &format!("{prefix}{i}")),
+                json!({"prepared": t_id}),
+                "{line}"
+            );
+        }
+    }
+    assert_eq!(res_in(&sent, "last"), json!({"prepared": t_id}));
+    for (i, line) in BOOKKEEPING.iter().enumerate() {
+        let refused = res_in(&sent, &format!("r{i}"));
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("counts runs or attempts")),
+            "{line}: {refused}"
+        );
+    }
+    for (i, line) in TWO_SENTENCES.iter().enumerate() {
+        let refused = res_in(&sent, &format!("s{i}"));
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("one line and one sentence")),
+            "{line}: {refused}"
+        );
+    }
+    let read = item_json(&core, &t_id).await;
+    assert_eq!(prepared(&read)["line"], LINE, "{read}");
+    assert_eq!(
+        db_cnt(&db, "goals.todos WHERE prepared IS NOT NULL").await,
+        1
+    );
+}

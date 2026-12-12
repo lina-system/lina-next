@@ -1,3 +1,6 @@
+use std::sync::LazyLock;
+
+use regex::Regex;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -9,6 +12,25 @@ const BUDGET: usize = 200;
 const NOT_ASSIGNED: &str = "no open to-do assigned to you has that id";
 const NOT_YOURS: &str =
     "file is not a file of a proven run of a goal you keep: name it as <run id>/<name>";
+const BOOKKEEPING: &str = "a prepared record's line names a task or run by its number, or counts runs or attempts: say what is done in words the person knows";
+
+/// A task or run named by its number, and a count of runs or attempts (lina#60): the plan's own bookkeeping, which the
+/// person never saw. Only this line is held to it. A sum, a date, a time, a size and an outside reference stay.
+static NAMES_BOOKKEEPING: LazyLock<Regex> = LazyLock::new(|| {
+    const N: &str = r"(?:\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)";
+    const TRIED: &str = "(?:실행|시도|재시도)";
+    let patterns = [
+        r"\d+\s*번\s*(?:작업|실행|태스크)".to_owned(),
+        r"(?:작업|실행|태스크)\s*\d+\s*번".to_owned(),
+        format!(r"{TRIED}\s*{N}\s*(?:회|번|차례)"),
+        format!(r"{N}\s*(?:번째|회차|번|회|차례)\s*{TRIED}"),
+        format!(r"{N}\s*(?:번|회|차례)\s*(?:다시\s*)?돌[려리린렸]"),
+        r"\b(?:task|run|attempt|retry)\s*#?\s*\d+\b".to_owned(),
+        r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:attempts?|retries|tries|runs?|reruns?)\b".to_owned(),
+        r"\b(?:\d+(?:st|nd|rd|th)|first|second|third|fourth|fifth)\s+(?:attempt|try|retry|run|rerun)\b".to_owned(),
+    ];
+    Regex::new(&format!("(?i){}", patterns.join("|"))).unwrap()
+});
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
@@ -28,6 +50,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let line = arg_str(&args, "line").trim();
             ensure!(!line.is_empty(), "a prepared record needs a line: one sentence for the person");
             ensure!(crate::voice::checks::sole_sentence(line), "a prepared record's line is one line and one sentence");
+            ensure!(!NAMES_BOOKKEEPING.is_match(line), BOOKKEEPING);
             let needs = args["needs"].as_str().map(str::trim).filter(|n| !n.is_empty());
             let file = match args["file"].as_str() {
                 Some(reference) => {
