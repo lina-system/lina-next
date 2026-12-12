@@ -122,13 +122,16 @@ impl<'a> Target<'a> {
                 let id = rest.trim();
                 Some(Uuid::parse_str(id).map_or(Self::Title(id), Self::Goal))
             }
-            "file" => {
-                let (run, name) = rest.split_once('/')?;
-                Some(Self::File(Uuid::parse_str(run).ok()?, name))
-            }
+            "file" => file_ref(rest).map(|(run, name)| Self::File(run, name)),
             _ => None,
         }
     }
+}
+
+/// The `<run id>/<name>` that follows `file:` in a reference.
+pub(super) fn file_ref(rest: &str) -> Option<(Uuid, &str)> {
+    let (run, name) = rest.split_once('/')?;
+    Some((Uuid::parse_str(run).ok()?, name))
 }
 
 #[derive(Clone)]

@@ -362,6 +362,7 @@ fn arguments(tool: &str) -> Value {
         "skills_list" => json!({}),
         "todo_close" => json!({"todo": "no-such-todo", "answer": "done", "source": "the notes"}),
         "todo_open" => json!({"what": "Read the notes"}),
+        "todo_prepare" => json!({"todo": "no-such-todo", "line": "The notes are read."}),
         "work_list" => json!({}),
         other => panic!("no arguments for the host tool {other}: add a line for it"),
     }

@@ -36,6 +36,7 @@ mod skill_view;
 mod skills_list;
 mod todo_close;
 mod todo_open;
+mod todo_prepare;
 mod verify;
 mod work_list;
 
@@ -49,7 +50,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 use crate::goals::session::{self, Goal};
-use crate::goals::{Content, Decision, GoalId, Origin, TaskId};
+use crate::goals::{self, Content, Decision, GoalId, Origin, TaskId};
 use crate::permissions::ask::Question;
 use crate::services::{AppTools, Services};
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -116,6 +117,22 @@ pub(super) fn err(msg: impl Serialize) -> Value {
 }
 pub(super) fn refuse<T>(msg: impl Serialize) -> Result<T, ToolErr> {
     Err(ToolErr::Refusal(err(msg)))
+}
+/// Refuses an agent id the core does not serve, naming the ones it does.
+pub(super) async fn refuse_unserved<T>(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<T, ToolErr> {
+    let served = goals::agents(tx).await?;
+    let list = served
+        .into_iter()
+        .filter_map(|a| a.model.map(|_| a.id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    refuse(format!(
+        "the core serves no agent '{}'; it serves: {list}",
+        agent.as_str()
+    ))
 }
 pub(super) fn parse_args<T: DeserializeOwned>(name: &str, args: Value) -> Result<T, Value> {
     serde_json::from_value(args).map_err(|e| err(format!("{name} arguments: {e}")))
@@ -256,13 +273,13 @@ impl Tools {
         }
         match (needs.kind, needs.services.app_tools) {
             (Kind::Goal, _) => {
-                reg!(t, needs; goal_set, notice, plan, report, run_note, todo_close, verify, work_list)
+                reg!(t, needs; goal_set, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
                 reg!(t, needs; goal_open, remember);
                 if app == AppTools::All {
-                    reg!(t, needs; goal_tell, report, routine_set, skill_view, skills_list, todo_close, work_list);
+                    reg!(t, needs; goal_tell, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, work_list);
                 }
             }
         }
@@ -466,9 +483,9 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "clarify=asking_the_person goal_open=goal goal_set=goal goal_tell=goal notice=other open=memory plan=goal remember=memory report=report routine_set=other run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list verify=goal work_list=other";
+        let pairs = "clarify=asking_the_person goal_open=goal goal_set=goal goal_tell=goal notice=other open=memory plan=goal remember=memory report=report routine_set=other run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
-        assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open"]);
+        assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));
         let mut schema = json!({"$ref": "#/components/schemas/AgentTalkEvent", "components": yaml["components"]});
         openapi_nullable(&mut schema);

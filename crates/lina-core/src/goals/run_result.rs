@@ -65,7 +65,7 @@ impl RunResult {
     }
 }
 
-fn is_result_file(name: &str) -> bool {
+pub(crate) fn is_result_file(name: &str) -> bool {
     name.split('/')
         .filter(|part| !matches!(*part, "" | "."))
         .eq(["RESULT.md"])
