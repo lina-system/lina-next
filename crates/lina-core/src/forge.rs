@@ -24,6 +24,9 @@ use crate::large_files::{Pointer, Sha256};
 use crate::store::{self, AgentId, Store, StoreError};
 use crate::talk::{self, Notice};
 
+pub mod pulls;
+pub mod sync;
+
 pub const INBOX: &str = "inbox";
 pub const BRAIN: &str = "brain";
 const GIT_LIMIT: Duration = Duration::from_secs(120);
@@ -196,6 +199,29 @@ impl Drop for ScratchDir {
     }
 }
 
+/// What a forge's repository holds of its branches.
+#[derive(Default)]
+pub struct Branches {
+    /// The branch the repository opens on, when it names one.
+    pub default: Option<String>,
+    /// Each branch with the commit at its tip.
+    pub tips: Vec<(String, String)>,
+}
+
+impl Branches {
+    /// An empty bare repository in `dir` to fetch the listed branches into. git refuses a fetch between repositories
+    /// that name their objects by different hashes, and the length of a tip is what a listing says of the hash.
+    async fn scratch_repository(&self, dir: &Path) -> Result<PathBuf, ForgeError> {
+        let format = if self.tips.iter().any(|(_, tip)| tip.len() == 64) {
+            "--object-format=sha256"
+        } else {
+            "--object-format=sha1"
+        };
+        git(dir, &["init", "--quiet", "--bare", format, "repo"]).await?;
+        Ok(dir.join("repo"))
+    }
+}
+
 pub struct Git {
     pub url: String,
     pub scratch: PathBuf,
@@ -216,6 +242,43 @@ impl Git {
 
     fn url(&self, repo: &str) -> String {
         self.url.replace("{repo}", repo)
+    }
+
+    /// The inverse of [`Self::url`]: the repository `url` is this forge's address of. A `file://` address and the
+    /// plain absolute path of the same folder name the same place, as in [`Self::local_folder`].
+    pub fn repo_named(&self, url: &str) -> Option<String> {
+        let (prefix, suffix) = self.url.split_once("{repo}")?;
+        let other = match url.strip_prefix("file://") {
+            Some(path) => path.to_owned(),
+            None => format!("file://{url}"),
+        };
+        [url, other.as_str()].into_iter().find_map(|address| {
+            let repo = address.strip_prefix(prefix)?.strip_suffix(suffix)?;
+            (!repo.is_empty() && !repo.contains('/')).then(|| repo.to_owned())
+        })
+    }
+
+    /// The name of the branch the repository opens on, and the tip of each of its branches.
+    pub async fn branches(&self, repo: &str) -> Result<Branches, ForgeError> {
+        let scratch = ScratchDir::new(&self.scratch).await?;
+        let url = self.url(repo);
+        let listed = git(&scratch.0, &["ls-remote", "--symref", "--", &url]).await?;
+        let listed = String::from_utf8_lossy(&listed);
+        let mut found = Branches::default();
+        for entry in listed.lines() {
+            let Some((left, name)) = entry.split_once('\t') else {
+                continue;
+            };
+            if name == "HEAD" {
+                // The symref line names the branch; the line after it, with the commit, names none.
+                if let Some(branch) = left.strip_prefix("ref: refs/heads/") {
+                    found.default = Some(branch.to_owned());
+                }
+            } else if let Some(branch) = name.strip_prefix("refs/heads/") {
+                found.tips.push((branch.to_owned(), left.to_owned()));
+            }
+        }
+        Ok(found)
     }
 
     /// Where `repo` lives on this machine, or `None` on a forge the core has no way to make a repository on.

@@ -1073,6 +1073,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         cors: None,
         engine: server::engine(),
         forge: None,
+        forge_sync: None,
         goal_driver: false,
         hold: Duration::from_secs(1800),
         large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),

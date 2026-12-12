@@ -199,6 +199,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/forge/pulls/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A pull request the core opened for a code run's pushed branch, with the core's checks of each run's head and the verdicts on them. The id is the one at the end of a run's pull_request path; anything that is not the id of a pull request is 404 unknown_pull_request. */
+        get: operations["getPullRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/forge/repos/{repo}/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The branches of a Desk repository on the forge (the inbox, an area or the brain) and the commit at the tip of each. */
+        get: operations["getForgeBranches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items": {
         parameters: {
             query?: never;
@@ -416,6 +450,8 @@ export interface components {
             runs: string[];
             tasks: string[];
         };
+        /** @description A full commit id, never an abbreviation. */
+        CommitId: string;
         CoreReport: {
             agent: string;
             body: string;
@@ -577,6 +613,14 @@ export interface components {
                 message: string;
             };
         };
+        ForgeBranch: {
+            head: components["schemas"]["CommitId"];
+            name: string;
+        };
+        ForgeBranches: {
+            branches: components["schemas"]["ForgeBranch"][];
+            default: string | null;
+        };
         GoalItem: {
             agent: string;
             /** Format: uuid */
@@ -661,6 +705,55 @@ export interface components {
         NewTitle: {
             title: string;
         };
+        /** @description The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed. */
+        PullRequest: {
+            base: string;
+            branch: string;
+            checks: components["schemas"]["PullRequestCheck"][];
+            head: components["schemas"]["CommitId"];
+            /** Format: uuid */
+            id: string;
+            opened_at: number;
+            repo: string;
+            reviews: components["schemas"]["PullRequestReview"][];
+            runs: components["schemas"]["PullRequestRun"][];
+        };
+        /** @description One check of one run, as it ran on the head that run pushed; a result is never read for another run or another head. The detail is in the core's own words and is null for a check that passed. */
+        PullRequestCheck: {
+            at: number;
+            detail: string | null;
+            head: components["schemas"]["CommitId"];
+            /** @enum {string} */
+            name: "pushed" | "changes" | "merges";
+            passed: boolean;
+            /** Format: uuid */
+            run: string;
+        };
+        /** @description The verdict on one run, which names the head that run pushed. */
+        PullRequestReview: {
+            at: number;
+            by: components["schemas"]["PullRequestReviewer"];
+            head: components["schemas"]["CommitId"];
+            note: string;
+            /** Format: uuid */
+            run: string;
+            /** @enum {string} */
+            verdict: "approved" | "rejected";
+        };
+        PullRequestReviewer: {
+            /** @enum {string} */
+            kind: "core";
+        } | {
+            /** @enum {string} */
+            kind: "agent";
+            name: string;
+        };
+        /** @description A run checked on this pull request and the commit it reported as the end of its branch, in the order the runs were recorded; a run that waits for a verdict is here and has no review yet. */
+        PullRequestRun: {
+            head: components["schemas"]["CommitId"];
+            /** Format: uuid */
+            run: string;
+        };
         ReportVersion: {
             at: number;
             summary: string;
@@ -674,6 +767,7 @@ export interface components {
             line: string | null;
             no_node: boolean;
             node: string | null;
+            /** @description A path under /api/lina to the run's pull request on the forge; null when the run has none. */
             pull_request: string | null;
             /** Format: uuid */
             run: string;
@@ -1014,6 +1108,14 @@ export interface components {
             };
         };
         Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        UnknownPullRequest: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1454,6 +1556,55 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+            502: components["responses"]["ForgeError"];
+        };
+    };
+    getPullRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullRequest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownPullRequest"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getForgeBranches: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeBranches"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownRepo"];
             500: components["responses"]["StoreError"];
             502: components["responses"]["ForgeError"];
         };

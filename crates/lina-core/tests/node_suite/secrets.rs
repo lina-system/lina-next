@@ -49,6 +49,7 @@ async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
         cors: None,
         engine: env!("CARGO_BIN_EXE_engine-stand-in").into(),
         forge: None,
+        forge_sync: None,
         goal_driver: false,
         hold: Duration::from_secs(1800),
         large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),

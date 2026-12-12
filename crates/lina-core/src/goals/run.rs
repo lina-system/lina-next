@@ -16,7 +16,7 @@ use crate::nodes::MachineId;
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
 
-const CORE: &str = "core";
+pub(super) const CORE: &str = "core";
 
 const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool)
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5

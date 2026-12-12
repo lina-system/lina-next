@@ -1134,6 +1134,7 @@ async fn prepare_driver(
         cors: None,
         engine,
         forge: None,
+        forge_sync: None,
         goal_driver: true,
         hold: Duration::from_secs(1800),
         large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),

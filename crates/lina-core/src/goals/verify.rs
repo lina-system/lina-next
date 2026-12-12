@@ -22,6 +22,16 @@ pub enum Found {
     Unverified(String),
 }
 
+impl Found {
+    pub fn as_check(&self) -> Check<'_> {
+        match self {
+            Found::Proven => Check::Proven,
+            Found::Rejected(cause) => Check::Rejected(cause),
+            Found::Unverified(cause) => Check::Unverified(cause),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Condition {
@@ -36,6 +46,37 @@ fn blocked(cause: &str, needs: &str) -> Found {
     })
 }
 
+/// What a run's end must show before its work is looked at, whatever the task: a readable RESULT.md that does not say
+/// blocked, a clean exit, and exit code 0. Otherwise what the run is found to be without looking further.
+pub fn settled(
+    ended: &str,
+    exit_code: Option<i32>,
+    report: Option<RunResult>,
+) -> Result<RunResult, Found> {
+    let Some(rr) = report else {
+        return Err(Found::Unverified(format!(
+            "{ended}: RESULT.md is missing or does not parse"
+        )));
+    };
+    if rr.result == Outcome::Blocked {
+        return Err(blocked(ended, &rr.needs));
+    }
+    if ended != "exit" && !ended.starts_with("exit ") {
+        return Err(Found::Unverified(format!(
+            "{ended}: the run did not exit cleanly"
+        )));
+    }
+    match exit_code {
+        Some(0) => Ok(rr),
+        Some(c) => Err(Found::Unverified(format!(
+            "{ended}: the run exited with code {c}"
+        ))),
+        None => Err(Found::Unverified(format!(
+            "{ended}: the run has no exit code"
+        ))),
+    }
+}
+
 fn check(
     ended: &str,
     exit_code: Option<i32>,
@@ -43,19 +84,10 @@ fn check(
     done_when: &str,
     uploaded: &HashMap<String, i64>,
 ) -> Found {
-    let Some(rr) = report else {
-        return Found::Unverified(format!("{ended}: RESULT.md is missing or does not parse"));
+    let rr = match settled(ended, exit_code, report) {
+        Ok(rr) => rr,
+        Err(found) => return found,
     };
-    if ended != "exit" && !ended.starts_with("exit ") {
-        return Found::Unverified(format!("{ended}: the run did not exit cleanly"));
-    }
-    if exit_code != Some(0) {
-        let msg = match exit_code {
-            Some(c) => format!("{ended}: the run exited with code {c}"),
-            None => format!("{ended}: the run has no exit code"),
-        };
-        return Found::Unverified(msg);
-    }
     if rr.artifacts.is_empty() {
         return Found::Unverified(format!("{ended}: RESULT.md names no files"));
     }
@@ -112,12 +144,7 @@ pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
                     &uploaded,
                 )
             };
-            let check = match &found {
-                Found::Proven => Check::Proven,
-                Found::Rejected(c) => Check::Rejected(c),
-                Found::Unverified(c) => Check::Unverified(c),
-            };
-            goals::run_check(tx, run, check).await?;
+            goals::run_check(tx, run, found.as_check()).await?;
             Ok(())
         })
         .await

@@ -23,6 +23,7 @@ use super::large_files::{
 use super::node::TICK;
 use super::{App, AppState, JsonRes, Refusal, Res, query};
 use crate::artifacts::{self, Unread};
+use crate::forge::sync::OutsideSync;
 use crate::forge::{self, Author, Forge as _, ForgeError, Git, Listed, ListedKind};
 use crate::goals::{self, GoalFolder, RunId};
 use crate::large_files::{Bucket, For, Pointer};
@@ -143,7 +144,7 @@ pub(super) async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
     app.shared(async |tx| goals::area_repos(tx).await).await
 }
 
-async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
+pub(super) async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
     if repo == forge::INBOX || (goals::valid_area(&repo) && areas(app).await?.contains(&repo)) {
         return Ok(repo);
@@ -609,7 +610,7 @@ async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>)
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
-pub(super) async fn committing(app: Arc<App>) {
+pub(super) async fn committing(app: Arc<App>, mut sync: Option<OutsideSync>) {
     let forge = app
         .services
         .forge
@@ -619,9 +620,14 @@ pub(super) async fn committing(app: Arc<App>) {
         eprintln!("lina-core: checking out the inbox: {error}");
     }
     let mut interval = tokio::time::interval(TICK);
+    let mut pulls_failed = HashMap::new();
     loop {
         interval.tick().await;
         forge::drive(&app.services.store, &app.services.home, forge).await;
+        forge::pulls::drive(&app.services.store, forge, &mut pulls_failed).await;
+        if let Some(sync) = &mut sync {
+            sync.drive(forge).await;
+        }
     }
 }
 

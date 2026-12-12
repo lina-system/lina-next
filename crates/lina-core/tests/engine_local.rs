@@ -248,6 +248,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         cors: None,
         engine: stand_in.script,
         forge: None,
+        forge_sync: None,
         goal_driver: false,
         hold: Duration::from_secs(1800),
         large_files: lina_core::large_files::LargeFiles::built_in(

@@ -172,6 +172,18 @@ paths:
       operationId: searchDesk
       parameters: [{name: q, in: query, required: true, schema: {type: string, minLength: 1}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskSearch'}}}}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /forge/pulls/{id}:
+    get:
+      operationId: getPullRequest
+      description: 'A pull request the core opened for a code run''s pushed branch, with the core''s checks of each run''s head and the verdicts on them. The id is the one at the end of a run''s pull_request path; anything that is not the id of a pull request is 404 unknown_pull_request.'
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PullRequest'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownPullRequest'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /forge/repos/{repo}/branches:
+    get:
+      operationId: getForgeBranches
+      description: 'The branches of a Desk repository on the forge (the inbox, an area or the brain) and the commit at the tip of each.'
+      parameters: [{name: repo, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ForgeBranches'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownRepo'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
 components:
   parameters:
     Id: {name: id, in: path, required: true, schema: {type: string}}
@@ -195,6 +207,7 @@ components:
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     UnknownRepoOrFile: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    UnknownPullRequest: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     UnknownRepo: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     UnknownView: {description: 'No view has this id, or the caller may not know of it: the two are not told apart.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     UnsupportedInView: {description: 'The definition offers no such source or action.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
@@ -461,7 +474,7 @@ components:
         line: {type: string, nullable: true}
         node: {type: string, nullable: true}
         at: {type: integer}
-        pull_request: {type: string, nullable: true}
+        pull_request: {type: string, nullable: true, pattern: '^/forge/pulls/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', description: 'A path under /api/lina to the run''s pull request on the forge; null when the run has none.'}
         artifacts: {type: array, items: {type: string}}
     Artifact:
       type: object
@@ -487,5 +500,13 @@ components:
     DeskSearch: {type: object, additionalProperties: false, required: [hits], properties: {hits: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/DeskHit'}}}}
     DeskTree: {type: object, additionalProperties: false, required: [areas, inbox], properties: {areas: {type: array, items: {$ref: '#/components/schemas/DeskArea'}}, inbox: {$ref: '#/components/schemas/DeskRepo'}, brain: {$ref: '#/components/schemas/DeskRepo'}}}
     DeskVersion: {type: object, additionalProperties: false, required: [commit, at, author, message], properties: {commit: {type: string}, at: {type: integer}, author: {$ref: '#/components/schemas/DeskAuthor'}, message: {type: string}}}
+    CommitId: {type: string, pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$', description: 'A full commit id, never an abbreviation.'}
+    PullRequest: {type: object, additionalProperties: false, required: [id, repo, branch, base, head, opened_at, runs, checks, reviews], description: 'The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed.', properties: {id: {type: string, format: uuid}, repo: {type: string}, branch: {type: string}, base: {type: string}, head: {$ref: '#/components/schemas/CommitId'}, opened_at: {type: integer}, runs: {type: array, items: {$ref: '#/components/schemas/PullRequestRun'}}, checks: {type: array, items: {$ref: '#/components/schemas/PullRequestCheck'}}, reviews: {type: array, items: {$ref: '#/components/schemas/PullRequestReview'}}}}
+    PullRequestRun: {type: object, additionalProperties: false, required: [run, head], description: 'A run checked on this pull request and the commit it reported as the end of its branch, in the order the runs were recorded; a run that waits for a verdict is here and has no review yet.', properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}}}
+    PullRequestCheck: {type: object, additionalProperties: false, required: [run, name, head, passed, detail, at], description: 'One check of one run, as it ran on the head that run pushed; a result is never read for another run or another head. The detail is in the core''s own words and is null for a check that passed.', properties: {run: {type: string, format: uuid}, name: {type: string, enum: [pushed, changes, merges]}, head: {$ref: '#/components/schemas/CommitId'}, passed: {type: boolean}, detail: {type: string, nullable: true}, at: {type: integer}}}
+    PullRequestReview: {type: object, additionalProperties: false, required: [run, head, by, verdict, note, at], description: 'The verdict on one run, which names the head that run pushed.', properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}, by: {$ref: '#/components/schemas/PullRequestReviewer'}, verdict: {type: string, enum: [approved, rejected]}, note: {type: string}, at: {type: integer}}}
+    PullRequestReviewer: {oneOf: [{type: object, additionalProperties: false, required: [kind], properties: {kind: {type: string, enum: [core]}}}, {type: object, additionalProperties: false, required: [kind, name], properties: {kind: {type: string, enum: [agent]}, name: {type: string}}}]}
+    ForgeBranches: {type: object, additionalProperties: false, required: [default, branches], properties: {default: {type: string, nullable: true}, branches: {type: array, items: {$ref: '#/components/schemas/ForgeBranch'}}}}
+    ForgeBranch: {type: object, additionalProperties: false, required: [name, head], properties: {name: {type: string}, head: {$ref: '#/components/schemas/CommitId'}}}
     LargeFileAsk: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
     Upload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}

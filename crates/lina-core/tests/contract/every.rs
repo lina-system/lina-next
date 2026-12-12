@@ -194,6 +194,18 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         tx.execute("INSERT INTO goals.artifacts (run_id, name, sha256, bytes) VALUES ($1, 'notes.md', $2, 9)", &[&run.0, &sha256.as_slice()]).await?;
         Ok(())
     };
+    let earlier = plan(&store, garden, &[task("Water them again", None)]).await[0];
+    let (pull, judged) = (Uuid::new_v4(), Uuid::new_v4());
+    let tip = "0123456789abcdef0123456789abcdef01234567";
+    sh! { store, |tx|
+        let (branch, link) = (format!("lina/{}", earlier.0), format!("/forge/pulls/{pull}"));
+        tx.execute("INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head) VALUES ($1, $2, 'album', $3, 'main', $4)", &[&pull, &earlier.0, &branch, &tip]).await?;
+        tx.execute("INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, cause, verified_by, head, pull_request) VALUES ($1, $2, 1, 'water', 'plan', 'rejected', 'required check red: merges', 'core', $3, $4)", &[&judged, &earlier.0, &tip, &link]).await?;
+        for (name, passed, detail) in [("pushed", true, None), ("changes", true, None), ("merges", false, Some("conflicts with main"))] {
+            tx.execute("INSERT INTO goals.pull_request_checks (run_id, name, pull_request_id, head, passed, detail) VALUES ($1, $2, $3, $4, $5, $6)", &[&judged, &name, &pull, &tip, &passed, &detail]).await?;
+        }
+        Ok(())
+    };
     let (c, p) = (Some("0 0 1 1 *"), Some("Write down what changed."));
     let ch = RoutineChange {
         cron: c,
@@ -364,6 +376,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "PUT /desk/file" => bytes(format!("/desk/file?repo=inbox&path={dp}"), bus).read_first(format!("/desk/file?repo=inbox&path={dp}")), bytes(format!("/desk/file?repo=inbox&path={dp}"), bus);
         "goals" "POST /desk/large-file" => with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9_000_000})).making(), with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9})).making();
         "goals" "POST /desk/restore" => with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})).read_first(format!("/desk/file?repo=inbox&path={dp}")), with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})).making();
+        "goals" "GET /forge/pulls/{id}" => to(format!("/forge/pulls/{pull}")), to(format!("/forge/pulls/{z}"));
+        "goals" "GET /forge/repos/{repo}/branches" => to("/forge/repos/inbox/branches"), to("/forge/repos/nowhere/branches");
         "goals" "GET /desk/views" => to("/desk/views");
         "goals" "GET /desk/view" => to(format!("/desk/view?id={vid}")), to("/desk/view?id=view_000000000000");
         "goals" "POST /desk/view/edit" => with("/desk/view/edit", vedit("contract-1")), with("/desk/view/edit", vedit("contract-2"));
