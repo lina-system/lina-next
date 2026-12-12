@@ -18,7 +18,7 @@ const question = (fields: Omit<Partial<TodoItem>, "todo"> & { todo?: Partial<Tod
   return {
     id: "q-1", kind: "todo", title: "회의는 무슨 요일에 할까요?", state: "waiting", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true,
     goal_id: null, task_id: null, conversation_id: null, due: null, ...rest,
-    todo: { options: ["월요일", "금요일"], recommend: "금요일", reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "agent", judgement: false, went_ahead: false, endable: false, ...todo },
+    todo: { options: ["월요일", "금요일"], recommend: "금요일", reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "agent", judgement: false, went_ahead: false, endable: false, assignedAgent: null, prepared: null, ...todo },
   };
 };
 // Ended by the core in a conversation: done, with the recommendation as its answer.
