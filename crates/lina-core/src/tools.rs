@@ -118,7 +118,6 @@ pub(super) fn err(msg: impl Serialize) -> Value {
 pub(super) fn refuse<T>(msg: impl Serialize) -> Result<T, ToolErr> {
     Err(ToolErr::Refusal(err(msg)))
 }
-/// Refuses an agent id the core does not serve, naming the ones it does.
 pub(super) async fn refuse_unserved<T>(
     tx: &Transaction<'_>,
     agent: &AgentId,

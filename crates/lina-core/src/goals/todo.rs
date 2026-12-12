@@ -85,7 +85,6 @@ const RELEASE: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $
 const RAISED: &str = "UPDATE goals.goals SET changed_at = now() WHERE goal_id = $1";
 const LINE: &str = "UPDATE goals.todos SET line = $2 WHERE todo_id = $1";
 const ASSIGN: &str = "UPDATE goals.todos SET assigned_agent = $2 WHERE todo_id = $1 AND assigned_agent IS DISTINCT FROM $2";
-/// One statement, so an assignment committed first makes it miss; the time is the store's.
 const PREPARE: &str = "UPDATE goals.todos
     SET prepared = jsonb_build_object('line', $3::text, 'file', $4::jsonb, 'needs', $5::text, 'by', $2::text,
                                       'at', floor(extract(epoch FROM now()))::bigint)
@@ -175,7 +174,6 @@ pub struct NewTodo<'a> {
     pub opened_by: OpenedBy,
 }
 
-/// What the assigned agent has done of a to-do, for the person (lina#60).
 #[derive(Clone, Copy, Debug)]
 pub struct Prepared<'a> {
     pub line: &'a str,

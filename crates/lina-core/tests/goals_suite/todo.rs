@@ -195,13 +195,11 @@ async fn item_of(core: &Core, todo: TodoId) -> Value {
     eq! { st, 200, "{item}" };
     item
 }
-/// What a prepare must leave alone: that the to-do is held, when its goal last changed, and the pushes made.
 async fn stand(s: &Store, todo: TodoId, goal: cg::GoalId) -> (bool, std::time::SystemTime, i64) {
     let sql = "SELECT w.shown_at IS NULL, g.changed_at, (SELECT count(*) FROM public.pushes)
         FROM goals.todos w JOIN goals.goals g ON g.goal_id = $2 WHERE w.todo_id = $1";
     sh! { s, |tx| { let r = tx.query_one(sql, &[&todo.0, &goal.0]).await?; Ok((r.get(0), r.get(1), r.get(2))) } }
 }
-/// The record as the item reads it, with the time apart: it is the store's, and a whole number of seconds.
 fn record(item: &Value) -> Value {
     let mut record = item["todo"]["prepared"].clone();
     ok! { record["at"].is_i64(), "{item}" };

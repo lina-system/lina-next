@@ -82,8 +82,6 @@ macro_rules! item_select {
                           'material', w.material, 'answer', w.answer, 'note', w.note,
                           'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by,
                           'judgement', w.judgement, 'assignedAgent', w.assigned_agent,
-                          -- The stored file key is not returned: the Desk's repo and path (crate::forge::path) when
-                          -- its commit is on the Desk, else the run and name.
                           'prepared', CASE WHEN w.prepared IS NOT NULL THEN jsonb_build_object(
                               'line', w.prepared -> 'line', 'needs', w.prepared -> 'needs',
                               'by', w.prepared -> 'by', 'at', w.prepared -> 'at',

@@ -1,5 +1,3 @@
-//! todo_prepare: writes the prepared record of an open to-do assigned to this agent (lina#60).
-
 use serde_json::json;
 use uuid::Uuid;
 

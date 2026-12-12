@@ -150,7 +150,6 @@ async fn open(
 ) -> Result<Value, ToolErr> {
     let (agent, conversation) = (&ctx.agent, ctx.conv);
     let chat = goal_chat(tx, agent).await?;
-    // Before any write: a refusal commits what the call wrote before it.
     let assigned = match args.assigned_agent.as_deref() {
         Some(id) => {
             let assigned = AgentId::new(id.trim());

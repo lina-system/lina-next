@@ -128,7 +128,6 @@ impl<'a> Target<'a> {
     }
 }
 
-/// The `<run id>/<name>` that follows `file:` in a reference.
 pub(super) fn file_ref(rest: &str) -> Option<(Uuid, &str)> {
     let (run, name) = rest.split_once('/')?;
     Some((Uuid::parse_str(run).ok()?, name))

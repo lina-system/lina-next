@@ -26,8 +26,6 @@ async fn assign(db: &Database, todo: Uuid, agent: &str) {
         .unwrap();
 }
 
-/// A goal `keeper` keeps, and an accepted run of it that handed in `files`: each with the repository and commit
-/// of the Desk when it is committed there.
 async fn handed_in(
     db: &Database,
     keeper: &str,

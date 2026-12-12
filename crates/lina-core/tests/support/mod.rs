@@ -446,7 +446,6 @@ impl Unmigrated {
         owner_dsn(&self.0.port, database)
     }
 
-    /// The connection string the app's role uses on one of this store's databases.
     pub fn app_dsn(&self, database: &str) -> String {
         format!(
             "host=127.0.0.1 port={} user=lina_app password={APP_PASSWORD} dbname={database}",
