@@ -744,7 +744,7 @@ mod tests {
             ("rsync -a site/ build-host:/srv/ && ssh other 'ls'", "remote_copy"),
             ("rsync -a --delete site/ build-host:/srv/www/", "unkept"),
             ("rsync -a --delete-after site/ me@Build-Host:/srv/www/", "unkept"),
-            ("rsync -a --del site/ build-host:/srv/www/", "unkept"),
+            ("rsync -a --del site/ build-host:/srv/www/", "unkept"), ("rsync -a --delete --max-delete=0 src/ build-host:/srv/", "unkept"),
             ("rsync -a --exclude --dry-run --delete src/ build-host:/srv/", "unkept"), ("rsync -a --exclude cache --delete site/ build-host:/srv/www/", "unkept"),
             ("rsync -an site/ /tmp/x/ && rsync -a site/ other-host:/srv/www/", "remote_copy"),
             ("aws s3 ls s3://reports # list first\naws s3 rm s3://reports/old.txt", "cloud_delete"),

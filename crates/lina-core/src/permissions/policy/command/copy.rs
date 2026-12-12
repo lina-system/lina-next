@@ -54,6 +54,8 @@ pub(super) fn destination_host(program: &str, args: &str) -> Option<String> {
 }
 
 /// Whether the call removes files on the side it copies to: rsync's `--delete` and its kind, and `--del`.
+/// `--max-delete=0` does not make it keep them: rsync before 3.0, and the openrsync macOS ships as rsync, read 0 as no
+/// limit and delete.
 pub(super) fn deletes_there(program: &str, args: &str) -> bool {
     read(program, args)
         .options
