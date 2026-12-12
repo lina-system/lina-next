@@ -105,7 +105,8 @@ async fn todo_open_assigns_an_agent_and_asking_again_keeps_or_replaces_it() {
         q2(&db, "SELECT keeper, assigned_agent FROM goals.todos ORDER BY created_at", &[]).await
     };
     say(&core, "Find a caterer.").await;
-    let parameter = &tool(&m.requests()[0].body, "todo_open")["parameters"]["properties"]["assigned_agent"];
+    let sent = m.requests();
+    let parameter = &tool(&sent[0].body, "todo_open")["parameters"]["properties"]["assigned_agent"];
     assert_eq!(parameter, &json!({"type": "string", "description": ASSIGNED_PARAMETER}));
     let opened = parsed(&m, "c_beta");
     assert!(opened.get("error").is_none(), "{opened}");

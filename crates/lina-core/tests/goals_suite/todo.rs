@@ -243,6 +243,10 @@ async fn an_item_reads_its_assigned_agent_and_prepared_record_and_keeps_the_agen
     let listed: Value = api_get(&core, "/goals/items?on_person=true").await.json().await.unwrap();
     let entry = listed["items"].as_array().unwrap().iter().find(|i| i["id"] == json!(todo.0.to_string())).unwrap();
     eq! { &entry["todo"], &handed["todo"] };
+
+    ok! { sh! { &s, |tx| cg::todo_close(tx, todo, Some("Signed."), EndedBy::Person, None).await } };
+    ok! { !prepare(&s, todo, "gamma", "After the end.", None).await };
+    eq! { record(&item_of(&core, todo).await), record(&handed) };
 }
 
 #[tokio::test]
@@ -262,7 +266,7 @@ async fn a_prepare_leaves_a_held_to_do_that_went_ahead_held_and_wakes_nobody() {
         ..new_todo(Some(goal), Some(task), "Which wood?")
     };
     let todo = open_todo(&s, "alpha", asked).await.unwrap();
-    sh! { s, |tx| cg::went_ahead(tx, goal, todo, "Which wood?", "Oak", true).await };
+    sh! { &s, |tx| cg::went_ahead(tx, goal, todo, "Which wood?", "Oak", true).await };
     let (core, _) = start_gated(&db, &magpie, "todo-prepared-held");
     let before = item_of(&core, todo).await;
     eq! { (&before["state"], &before["on_person"], &before["todo"]["went_ahead"]), (&json!("waiting"), &json!(false), &json!(true)), "{before}" };
