@@ -11,6 +11,7 @@ use regex::{Captures, Regex};
 
 use super::copy;
 use super::options;
+use super::scan;
 use super::send::{self, Program};
 
 #[rustfmt::skip]
@@ -382,17 +383,17 @@ impl Rule {
     fn hits_exact(&self, text: &str, values: &str) -> bool {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
-            CloudDelete => self.regex.captures_iter(text).any(|c| {
+            CloudDelete => self.regex.captures_iter(text).filter(|c| starts_code(text, c)).any(|c| {
                 c.get(0).is_some_and(|m| deletes_on_cloud(&c[1].to_ascii_lowercase(), &text[m.end()..]))
             }),
-            Sends => self.regex.captures_iter(values).any(|c| {
+            Sends => self.regex.captures_iter(values).filter(|c| starts_code(values, c)).any(|c| {
                 let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
                 send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
             }),
-            Publish => self.regex.captures_iter(text).any(|c| {
+            Publish => self.regex.captures_iter(text).filter(|c| starts_code(text, c)).any(|c| {
                 c.get(0).is_some_and(|m| publishes(&c[1].to_ascii_lowercase(), &text[m.end()..]))
             }),
-            RemoteCopy => self.regex.captures_iter(text).any(|c| {
+            RemoteCopy => self.regex.captures_iter(text).filter(|c| starts_code(text, c)).any(|c| {
                 c.get(0).is_some_and(|m| {
                     copy::destination_host(&c[1].to_ascii_lowercase(), &text[m.end()..]).is_some()
                 })
@@ -411,6 +412,12 @@ impl Rule {
             }),
         }
     }
+}
+
+/// Whether the match `c` of a rule that reads shell words starts at code: a `$(` or backtick in a single-quoted commit
+/// message starts no command ([`scan::literal_at`]).
+fn starts_code(text: &str, c: &Captures) -> bool {
+    c.get(0).is_some_and(|m| !scan::literal_at(text, m.start()))
 }
 
 /// Replace `$` on declared secret vars with `%` (1:1 bytes, keeping offsets); non-secret vars like `HOME` stay intact.

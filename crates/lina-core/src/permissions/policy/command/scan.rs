@@ -267,16 +267,24 @@ pub(super) fn mask_quoted_newlines(text: &str) -> String {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len());
-    mask_newlines_span(text, 0, text.len(), &mut out);
+    mask_newlines_span(text, 0, text.len(), SUBST_Q, &mut out);
     out
 }
 
-fn mask_newlines_span(text: &str, start: usize, end: usize, out: &mut String) {
-    for s in scan(text, start, end, SUBST_Q) {
+/// [`mask_quoted_newlines`] for the rules that read shell words: a quote in a comment opens nothing, so the newline
+/// that ends the comment stays a command start.
+pub(super) fn mask_quoted_newlines_past_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    mask_newlines_span(text, 0, text.len(), SUBST_Q | COMMENTS, &mut out);
+    out
+}
+
+fn mask_newlines_span(text: &str, start: usize, end: usize, flags: u8, out: &mut String) {
+    for s in scan(text, start, end, flags) {
         if s.kind == Kind::Subst {
             let body = s.i + if text[s.i..].starts_with("$(") { 2 } else { 1 };
             out.push_str(&text[s.i..body]);
-            mask_newlines_span(text, body, s.j - 1, out);
+            mask_newlines_span(text, body, s.j - 1, flags, out);
             out.push_str(&text[s.j - 1..s.j]);
         } else if s.quote.is_some() && s.kind == Kind::Char && text.as_bytes()[s.i] == b'\n' {
             out.push(' ');
@@ -414,4 +422,59 @@ fn literal_body(text: &str, from: usize, op: usize) -> Option<(usize, usize)> {
         at = end + 1;
     }
     None
+}
+
+/// Whether the shell reads the character at `at` as quoted text, where `$(`, a backtick or a newline starts no command:
+/// inside `'...'` or `$'...'`, or escaped with a backslash. A comment is skipped, as its quotes open nothing. With a
+/// here-document in `text`, whose body this does not read, or after a substitution inside `"..."`, whose quotes nest,
+/// it answers no, so the text is read as code.
+pub(super) fn literal_at(text: &str, at: usize) -> bool {
+    #[derive(PartialEq)]
+    enum Quote {
+        None,
+        Single,
+        Ansi,
+        Double,
+    }
+    if heredoc_op(text, 0).is_some() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let (mut quote, mut i) = (Quote::None, 0);
+    while i < at {
+        let c = bytes[i];
+        let word_start = i == 0
+            || matches!(
+                bytes[i - 1],
+                b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')'
+            );
+        match quote {
+            Quote::None if c == b'\\' => i += 1,
+            Quote::None if c == b'#' && word_start => {
+                i = bytes[i..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(text.len(), |k| i + k);
+                continue;
+            }
+            Quote::None if c == b'\'' => {
+                quote = if i > 0 && bytes[i - 1] == b'$' {
+                    Quote::Ansi
+                } else {
+                    Quote::Single
+                }
+            }
+            Quote::None if c == b'"' => quote = Quote::Double,
+            Quote::Single if c == b'\'' => quote = Quote::None,
+            Quote::Ansi if c == b'\\' => i += 1,
+            Quote::Ansi if c == b'\'' => quote = Quote::None,
+            Quote::Double if c == b'\\' => i += 1,
+            Quote::Double if c == b'"' => quote = Quote::None,
+            Quote::Double if c == b'`' || bytes[i..].starts_with(b"$(") => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    // A backslash just before `at` escapes it.
+    i > at || matches!(quote, Quote::Single | Quote::Ansi)
 }

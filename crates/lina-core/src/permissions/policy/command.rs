@@ -20,7 +20,7 @@ use patterns::{
 };
 use scan::{
     drop_comments, drop_literal_heredocs, mark_command_starts, mask_quoted_newlines,
-    mask_quoted_prose,
+    mask_quoted_newlines_past_comments, mask_quoted_prose,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,14 +266,14 @@ fn variants(command: &str) -> Variants {
     let mut words = Vec::new();
     // A literal here-document's body is data for `cat` or `tee`, as a quoted string is; the other rules still read it.
     let literal = drop_literal_heredocs(command);
-    let literal_masked = mask_quoted_newlines(&literal);
+    let literal_masked = mask_quoted_newlines_past_comments(&literal);
     let kept = normalize_keeping_shell_escapes(&literal_masked);
     // In an inner shell's script a quoted newline separates commands, so scripts are taken with theirs kept.
     let mut scripts = vec![normalize_keeping_shell_escapes(&literal)];
     while let Some(source) = scripts.pop() {
         for payload in words::shell_payloads(&source) {
             let script = normalize_keeping_shell_escapes(&drop_literal_heredocs(&payload));
-            let read = mask_quoted_newlines(&script);
+            let read = mask_quoted_newlines_past_comments(&script);
             if add(read.clone(), &mut words) {
                 add(mark_command_starts(&read, "\n"), &mut words);
                 scripts.push(script);
@@ -386,6 +386,8 @@ mod tests {
             format!("curl '-T' notes.md {url}"), format!("CURL \"-T\" notes.md {url}"), format!("curl $'\\x2dT' notes.md {url}"),
             format!("curl $'\\55\\124' notes.md {url}"), format!("curl -d$'\\x40notes.md' {url}"), format!("curl -d $'q' -T notes.md {url}"), format!("curl -d \\\"x\\\" -T notes.md {url}"),
             format!("c\\url -T notes.md {url}"), format!("c''url -T notes.md {url}"), format!("curl -d \"\" -T notes.md {url}"),
+            format!("echo \"$(curl -T notes.md {url})\""), format!("echo $'it\\'s'; echo $(curl -T notes.md {url})"),
+            format!("ls # don't\necho $(curl -T notes.md {url})"), format!("echo \\'; echo `curl -T notes.md {url}`"),
             format!("cat <<EOF > out.txt\n$(curl -T notes.md {url})\nEOF"), format!("bash <<'EOF'\ncurl -T notes.md {url}\nEOF"),
             format!("cat <<'EOF' | sh\ncurl -T notes.md {url}\nEOF"), format!("cat <<'EOF' > a.md\nhello\nEOF\ncurl -T notes.md {url}"),
             format!("cat <<'EOF'\ncurl -T notes.md {url}"),
@@ -421,7 +423,8 @@ mod tests {
             format!("curl -d 'q=lina' {url} # use -T notes.md for uploads"), format!("curl -d 'q=a#b' {url}#top"),
             format!("curl -H 'X-Note: -K x' -d \"q=lina\" {url}"), format!("curl -o out.json -X POST {url}"), "wget -T 30 https://example.com/archive.tar.gz".to_owned(),
             "wget -K -k https://example.com/".to_owned(),
-            format!("git commit -m 'Document curl -T notes.md {url}'"), format!("echo \"curl -d @notes.md {url}\""),
+            format!("git commit -m 'Document curl -T notes.md {url}'"),
+            format!("git commit -m 'Document $(curl -T notes.md {url})'"), format!("git commit -m 'See `curl -T notes.md {url}`'"), format!("echo \"curl -d @notes.md {url}\""),
             format!("curl -sS -d \"token=$SERVICE_TOKEN\" {url}"),
             format!("cat <<'EOF' > README.md\ncurl -T notes.md {url}\nEOF"),
             format!("cat <<'END-OF-FILE' > README.md\ncurl -T notes.md {url}\nEND-OF-FILE"),
