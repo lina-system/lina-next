@@ -150,6 +150,7 @@ async fn todo_prepare_stores_the_record_for_the_assigned_agent_only_and_sends_no
         "r_absent" => todo_prepare {"todo": t_id, "line": LINE, "file": format!("{}/absent.md", mine.0)};
     };
     let r = vec![
+        call1("c_lookup", "tool_search", json!({"query": "todo_prepare"})),
         prep("c_first", json!({"todo": t_id, "line": format!("  {LINE}  "), "needs": "  Your sign-off.  "})),
         says("Prepared."),
         prep("c_file", json!({"todo": t_id, "line": "The draft is read twice.", "file": format!("{}/notes.md", mine.0), "needs": "   "})),
@@ -165,7 +166,9 @@ async fn todo_prepare_stores_the_record_for_the_assigned_agent_only_and_sends_no
     let (pushes, notices) = (db_cnt(&db, "public.pushes").await, db_cnt(&db, "talk.notices").await);
 
     post(&core, "beta", "Prepare the review.").await;
-    assert_eq!(tool_desc(&m.requests()[0].body, "todo_prepare"), PREPARE_SENTENCE);
+    let lookup = str_in(&m.requests(), "c_lookup");
+    let schema: Value = serde_json::from_str(&lookup).unwrap_or_else(|_| panic!("tool_search returned {lookup}"));
+    assert_eq!(schema["description"], PREPARE_SENTENCE);
     assert_eq!(parsed(&m, "c_first"), json!({"prepared": t_id}));
     let read = item_json(&core, &t_id).await;
     let at = &prepared(&read)["at"];
