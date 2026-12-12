@@ -10,7 +10,8 @@ use std::{fs, path::PathBuf};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::wire::frame::{
-    Call, CommandEnv, Effort, McpServer, Model, Open, Outcome, Tool, Transport, When,
+    Call, CommandEnv, Effort, McpServer, Model, Open, Outcome, Tool, ToolLoadMode, ToolPackage,
+    Transport, When,
 };
 use lina_core::wire::lines::{self, Conversation, Derived};
 use lina_core::wire::pump::{Handle, Launch, Report, start};
@@ -55,6 +56,7 @@ fn open(magpie: &Magpie) -> Open {
             name: "search".into(),
             description: "Searches the notes.".into(),
             parameters: p,
+            load_mode: ToolLoadMode::Essential,
         }],
         models: vec![Model {
             id: "scripted".into(),
@@ -264,6 +266,40 @@ impl Served {
 }
 
 #[tokio::test]
+async fn the_worker_package_lists_its_two_reads_and_can_find_another_tool() {
+    let magpie = Magpie::start(vec![stream_ok("Ready.")]);
+    let mut worker = open(&magpie);
+    worker.tools = ["lina_recall", "lina_open", "check_notes"]
+        .into_iter()
+        .map(|name| Tool {
+            name: name.into(),
+            description: format!("Run {name}."),
+            parameters: json!({"type": "object", "properties": {}}),
+            load_mode: ToolPackage::Worker.load_mode(name),
+        })
+        .collect();
+    let (handle, mut reports) = start(worker, vec![], launch("worker-tools")).unwrap();
+    handle.say("Read the notes.", When::Now, None);
+    assert_eq!(
+        until_settled(&mut reports).await.last(),
+        Some(&settled(Outcome::Completed))
+    );
+    let requests = magpie.requests();
+    let tools = requests[0].body["tools"].as_array().unwrap();
+    let offered = |name: &str| tools.iter().find(|t| t["function"]["name"] == name);
+    assert!(offered("lina_recall").is_some() && offered("lina_open").is_some());
+    assert!(offered("check_notes").is_none());
+    assert!(
+        offered("tool_search").unwrap()["function"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("check_notes")
+    );
+    drop(handle);
+    assert_eq!(finish(&mut reports).await.1, "closed");
+}
+
+#[tokio::test]
 async fn a_turn_with_a_host_tool_crosses_the_real_engine() {
     let args = json!({"query": "build status"});
     let ask = Reply::Asked(vec![("call_1".into(), "search".into(), args)], usage());
@@ -349,6 +385,8 @@ async fn an_engine_the_core_kills_takes_its_mcp_server_and_what_that_started() {
         name: "stubborn".into(),
         transport: tr,
         timeout_ms: None,
+        load_mode: ToolLoadMode::Discoverable,
+        tool_modes: Default::default(),
     };
     op.mcp_servers = vec![srv];
     let (handle, mut reports) = start(op, vec![], launch).unwrap();
@@ -758,10 +796,10 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
     async fn goal_run(db: &str, tp: (&str, &str), args: Value, fb: &'static str) -> Served {
         let m = Magpie::answering(move |req| {
             let goals = req.body.to_string().contains("\"name\":\"plan\"");
-            if goals && tool_results(req).is_empty() {
-                call_reply("call-plan", "plan", args.clone())
-            } else {
-                stream_ok(fb)
+            match (goals, tool_results(req).len()) {
+                (true, 0) => call_reply("call-plan", "plan", args.clone()),
+                (true, 1) => call_reply("find-note", "tool_search", json!({"query": "run_note"})),
+                _ => stream_ok(fb),
             }
         });
         let s = Served::start(db, m, server::GOAL_DRIVER_ON).await;
@@ -786,11 +824,29 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
     let q = "SELECT count(*) FROM goals.tasks WHERE title = 'Collect vendors'";
     let ok = async || s1.one::<i64>(q).await == 1;
     until("the goal did not plan", ok).await;
-    let first = s1.m.requests().remove(0).body.to_string();
-    for o in ["goal_set", "plan", "run_note", "search", "verify"] {
-        assert!(first.contains(&format!("\"name\":\"{o}\"")));
+    until("the goal did not find run_note", async || {
+        s1.m.requests().iter().any(|r| tool_results(r).len() == 2)
+    })
+    .await;
+    let requests = s1.m.requests();
+    let tools = requests[0].body["tools"].as_array().unwrap();
+    let offered = |name: &str| tools.iter().find(|t| t["function"]["name"] == name);
+    for name in ["goal_set", "open", "plan", "search", "todo_open", "verify"] {
+        assert!(offered(name).is_some(), "{name}");
     }
-    assert!(!first.contains("\"name\":\"skills_list\""));
+    let catalog = offered("tool_search").unwrap()["function"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(offered("run_note").is_none() && catalog.contains("run_note"));
+    assert!(offered("skills_list").is_none() && !catalog.contains("skills_list"));
+    let after = requests
+        .iter()
+        .find(|r| tool_results(r).len() == 2)
+        .unwrap();
+    assert_eq!(after.body["tools"], requests[0].body["tools"]);
+    let schema: Value = serde_json::from_str(&tool_results(after)[1]).unwrap();
+    assert_eq!(schema["name"], "run_note");
+    assert!(schema["parameters"].is_object());
 
     let p2 = ("Render a clip", "A clip to watch.");
     let s2 = goal_run("contract_goal_needs", p2, a2, "Nothing.").await;

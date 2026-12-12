@@ -1,5 +1,5 @@
 import {
-  agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, deskFilePath, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
+  agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reopenPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
   type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
@@ -8,6 +8,9 @@ import {
   type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
 import { pointerSize } from "../model/desk";
+import type { DeskViewConflictBody, DeskViewSavedBody } from "../api/client";
+import type { AccessCan, AccessRead, AccessRefusal, AccessWrite, Allowed } from "../views/access-model";
+import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen, ViewRead, ViewRecord, ViewSummary } from "../views/view-model";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
@@ -93,6 +96,42 @@ export class HttpSource implements Source {
   picture = (path: string, signal?: AbortSignal) => this.loadImage(path, signal);
   deskFile = (repo: string, path: string) => this.file(deskFilePath(repo, path));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
+
+  // Views (#26 contract v0.1): opened by an id that survives moves; every write is one edit over the version shown.
+  async views(): Promise<ViewList> {
+    const r = await this.get<{ views: readonly ViewSummary[] }>(VIEWS_PATH, undefined, false);
+    return r.kind === "data" ? { ok: true, views: r.data.views } : { ok: false, status: r.kind === "failed" && r.denied ? 403 : r.kind === "missing" ? 404 : 0 };
+  }
+  async openView(id: string): Promise<ViewOpen> {
+    const r = await this.get<ViewRead>(viewPath(id), undefined, false);
+    if (r.kind === "data") return { ok: true, view: r.data };
+    return { ok: false, code: r.kind === "missing" ? "unknown_view" : r.kind === "failed" && r.denied ? "not_allowed" : "failed" };
+  }
+  async editView(edit: ViewEdit): Promise<ViewEditResult> {
+    const res = await this.request(VIEW_EDIT_PATH, { method: "POST", accept: "application/json", body: edit });
+    if ("err" in res) return { ok: false, code: "failed" };
+    let json: unknown = null;
+    try { json = await res.response.json(); } catch { json = null; }
+    const body = (json ?? {}) as Partial<DeskViewSavedBody> & Partial<Omit<DeskViewConflictBody, "error">> & { error?: { code?: string } };
+    if (res.response.ok && typeof body.version === "string") return { ok: true, version: body.version, record: (body.record ?? null) as ViewRecord | null };
+    const code = body.error?.code === "not_owner_device" ? "not_allowed" : body.error?.code;
+    const known = code === "conflict" || code === "source_missing" || code === "not_allowed" || code === "unsupported" || code === "invalid_edit" || code === "unknown_view";
+    return { ok: false, code: known ? code : "failed", ...(body.source ? { source: body.source } : {}), ...(body.current ? { current: body.current as { version: string; records: ViewRecord[] } } : {}) };
+  }
+
+  // Access to one Desk file (#26, docs/api/permissions.yaml): read with the session, written from an owner device alone.
+  async deskAccess(file: DeskRef): Promise<AccessRead> {
+    const r = await this.get<{ file: string; agents: readonly Allowed[] }>(accessPath(file.repo, file.path), undefined, false);
+    return r.kind === "data" ? { ok: true, file: r.data.file, agents: r.data.agents } : { ok: false, code: r.kind === "missing" ? "unknown_file" : "failed" };
+  }
+  allowAccess = (file: DeskRef, shown: string, agent: string, can: AccessCan) => this.accessWrite(ACCESS_ALLOW_PATH, { repo: file.repo, path: file.path, file: shown, agent, can });
+  revokeAccess = (file: DeskRef, agent: string) => this.accessWrite(ACCESS_REVOKE_PATH, { repo: file.repo, path: file.path, agent });
+  private async accessWrite(path: string, body: unknown): Promise<AccessWrite> {
+    const r = await this.post<unknown>(path, body);
+    if (r.ok) return { ok: true };
+    const known: readonly AccessRefusal[] = ["not_owner_device", "unknown_repo", "unknown_file", "unknown_agent", "invalid_access", "file_replaced"];
+    return { ok: false, code: known.find((c) => c === r.code) ?? "failed" };
+  }
 
   private async file(address: string): Promise<DeskFile> {
     const headers = this.withToken({});

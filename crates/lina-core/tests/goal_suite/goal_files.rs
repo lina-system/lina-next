@@ -10,7 +10,7 @@ const RUN_RESULT: &str = "result: done\nstands: It is written.\nnext: Read the f
 
 async fn proven(s: &Store, home: &Path) -> RunId {
     let spec = NewTask {
-        done_when: "it is written".into(),
+        done_when: NOTES_CONDITION.into(),
         brief: "write".into(),
         tool: None,
         ..new_task("Write it", other())

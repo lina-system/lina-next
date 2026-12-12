@@ -17,6 +17,7 @@ import { Bell } from "./screens/bell";
 import { AppSidebar, Sidebar } from "./screens/chat-list";
 import { DeskScreen } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
+import { ViewRoute } from "./views/view-route";
 import { ItemScreen } from "./screens/details";
 import { NodesScreen } from "./screens/nodes";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
@@ -33,7 +34,7 @@ import { Ctx, SeenCtx, useApp, useDismiss, useMedia, type AppContext } from "./u
 import { PushCtx, usePushFor } from "./ui/push-row";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
-import { REPORT_WORD, SEP, W } from "./words";
+import { REPORT_WORD, SEP, W, VIEW_WORD } from "./words";
 
 export const WIDE_QUERY = "(min-width: 900px)";
 const useWide = () => useMedia(WIDE_QUERY, window.innerWidth >= 900);
@@ -51,6 +52,7 @@ export function titleOf(route: Route, model: Model, store: Store): string {
     }
     case "report": return store.get("report", reportKey(route.id, route.version))?.title ?? store.get("report", route.id)?.title ?? REPORT_WORD.report;
     case "file": case "result": return route.path.slice(route.path.lastIndexOf("/") + 1);
+    case "view": return VIEW_WORD.view;
   }
 }
 
@@ -65,7 +67,7 @@ function wantsFor(route: Route, store: Store): Want {
   if (WORK_ONLY) return [];
   if (route.name === "talk") return route.side?.kind === "item" ? itemWants(route.side.id, store) : route.side?.kind === "report" ? [["report", reportKey(route.side.id, route.side.version)]] : [];
   if (route.name === "report") return [["report", reportKey(route.id, route.version)]];
-  if (route.name === "desk" || route.name === "file") return [["desk"]];
+  if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];
   if (route.name === "nodes") return [["settings"], ["devices"]];
   if (route.name === "settings" || route.name === "setting") {
     const want: Want = [["settings"], ["settingsModels"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
@@ -88,6 +90,7 @@ function Screen({ route }: { route: Route }) {
     case "report": return <PanelReport id={route.id} version={route.version} />;
     case "file": return <DeskFileScreen key={href(route)} path={route.path} read={(s) => s.deskFile(route.repo, route.path)} />;
     case "result": return <DeskFileScreen key={href(route)} path={route.path} read={(s) => s.runFile(route.run, route.path)} />;
+    case "view": return <ViewRoute key={route.id} id={route.id} />;
   }
 }
 

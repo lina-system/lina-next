@@ -5,6 +5,7 @@ import { type BaseType, type FluentType, type } from "@oh-my-pi/omptype";
 import { $env, isRecord } from "@oh-my-pi/pi-utils";
 
 import type { Agent, AgentPreModelCallStop, AgentToolResult } from "@oh-my-pi/pi-agent-core";
+import type { Tool } from "@oh-my-pi/pi-ai";
 import type { ServiceTierInheritSettingValue } from "../config/service-tier";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { AgentSessionEvent } from "../session/agent-session";
@@ -303,6 +304,13 @@ export interface HostedSubagents {
 		agent: Agent,
 		signal?: AbortSignal,
 	): Promise<AgentPreModelCallStop | undefined> | AgentPreModelCallStop | undefined;
+	/** Each session builds its own catalog from the tools it received. */
+	toolCatalog?(tools: readonly Pick<CustomTool, "name" | "loadMode">[]):
+		| {
+				search: CustomTool;
+				toolsForRequest(tools: Tool[]): Tool[];
+		  }
+		| undefined;
 	/** The session's last word on each tool result, a subagent's too (`CreateAgentSessionOptions.boundToolResult`). */
 	boundToolResult?(result: AgentToolResult<unknown>): AgentToolResult<unknown>;
 }

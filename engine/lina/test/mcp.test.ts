@@ -13,7 +13,7 @@ const effectsOf = (layout: Layout) => path.join(layout.tmp, "effects");
 const mcpToolsOffered = (body: ChatBody) => (body.tools ?? []).map(t => t.function.name).filter(n => n.startsWith("mcp__"));
 const lastToolResult = () => JSON.stringify(h.recorder.chatBodies.at(-1)!.messages.filter(m => m.role === "tool").at(-1));
 const open = (layout: Layout, ...more: Array<Record<string, unknown>>) =>
-	h.open(layout, { mcp_servers: [...more, { name: "effects", command: process.execPath, args: [FIXTURE, effectsOf(layout)] }] });
+	h.open(layout, { mcp_servers: [...more, { name: "effects", command: process.execPath, args: [FIXTURE, effectsOf(layout)] }].map(server => ({ ...server, load_mode: "essential" })) });
 const fixture = (name: string, mode: string, record: string) => ({
 	name, command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), mode, record],
 });
@@ -141,7 +141,7 @@ test("the line about a server that did not connect carries no header value", asy
 	try {
 		const engine = await h.start(layout, { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
 		const url = `http://127.0.0.1:${tracker.port}/mcp?token=invented-query-key`;
-		engine.send(openFrame(h.recorder, { mcp_servers: [{ name: "tracker", url, headers: { "X-Api-Key": key } }] }));
+		engine.send(openFrame(h.recorder, { mcp_servers: [{ name: "tracker", url, load_mode: "discoverable", headers: { "X-Api-Key": key } }] }));
 		engine.send(say("Hello."));
 		await engine.untilSettled();
 		expect(engine.stderr).toContain('MCP server "tracker" did not connect');

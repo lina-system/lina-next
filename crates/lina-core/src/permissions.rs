@@ -2,6 +2,7 @@
 
 pub(crate) mod ask;
 pub mod decision;
+pub mod desk;
 pub mod floor;
 pub mod keep;
 mod pairing;

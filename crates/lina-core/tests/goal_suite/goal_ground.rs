@@ -17,7 +17,7 @@ const BECAUSE: &str = "The neighbour's dog runs loose.";
 
 async fn seed_goal(name: &str) -> (Database, Store, GoalId, Vec<(i64, &'static str)>) {
     let (db, s) = store(name).await;
-    let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
+    let (goal, _) = reviewed_goal(&s, "Paint the shed").await;
     let mut ids = Vec::new();
     for (st, tier) in [(SHED, 3i16), (PAINT, 2), (DOOR, 3), (ROOF, 3)] {
         let dec = Decision {
@@ -27,6 +27,7 @@ async fn seed_goal(name: &str) -> (Database, Store, GoalId, Vec<(i64, &'static s
             todo: None,
             message: None,
             why: None,
+            turn: None,
         };
         shared(&s, async |tx| goals::decision_add(tx, goal, dec).await).await;
         if tier == 3 {

@@ -528,3 +528,74 @@ async fn an_approval_card_ends_only_on_its_own_approve_or_reject() {
     settled(&db, &m, 6).await;
     assert!(ran(&core) == 1 && on_person(&core).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_card_at_the_gate_is_not_ended_by_the_agent_or_by_an_empty_answer() {
+    // The to-do the agent tries to close; the test sets it once the card exists.
+    let target = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let (aim, cmd) = (target.clone(), asking());
+    let mut step = 0;
+    let m = Magpie::answering(move |_| {
+        step += 1;
+        let todo = aim.lock().unwrap().clone();
+        match step {
+            1 => call1("call_run", "bash", cmd.clone()),
+            2 => says("I asked."),
+            // On the person's words of this turn, and on evidence: neither ends a card at the gate.
+            3 => call1(
+                "call_close_yes",
+                "todo_close",
+                json!({"todo": todo, "answer": "approve", "source": "this_turn"}),
+            ),
+            5 => call1(
+                "call_close_same",
+                "todo_close",
+                json!({"todo": todo, "answer": "the same person", "source": "evidence"}),
+            ),
+            _ => says("Noted."),
+        }
+    });
+    let db = alpha_db("gate_not_closed");
+    let core = Core::start(&db, &m);
+    say(&core, "Send the report.").await;
+    let approval = vs(&opened(&core).await, "id").to_owned();
+    *target.lock().unwrap() = approval.clone();
+    ev_end(&say(&core, "Yes, send it.").await, "run.completed done");
+    settled(&db, &m, 4).await;
+    let linking: String = db_one(
+        &db,
+        "INSERT INTO goals.todos (todo_id, keeper, what, why, recommend, material, once_key, options, opened_by)
+         VALUES (gen_random_uuid(), 'alpha', 'Which of these accounts are the same person?', '', '', 'Synthetic pair 1.',
+                 'linking', '{}', 'agent') RETURNING todo_id::text",
+    )
+    .await;
+    *target.lock().unwrap() = linking.clone();
+    ev_end(
+        &say(&core, "Those two accounts are one person.").await,
+        "run.completed done",
+    );
+    settled(&db, &m, 6).await;
+    let sent = m.requests();
+    for (at, call) in [(3, "call_close_yes"), (5, "call_close_same")] {
+        let res = result_of(&sent[at].body, call);
+        assert!(
+            res.get("closed").is_none() && res.get("already_ended").is_none(),
+            "{call}: {res}"
+        );
+    }
+    // An empty answer is a tick: the matching asks for the person's own answer.
+    let (st, res) = answer_card(&core, &linking, json!({"text": ""})).await;
+    assert_eq!(
+        (st, res["error"]["code"].clone()),
+        (400, json!("not_endable")),
+        "{res}"
+    );
+    let open: i64 = q1(
+        &db,
+        "SELECT count(*) FROM goals.todos WHERE todo_id::text = ANY($1) AND state = 'open'",
+        &[&vec![approval, linking]],
+    )
+    .await;
+    assert_eq!(open, 2, "a card at the gate was ended");
+    assert_eq!(ran(&core), 0);
+}

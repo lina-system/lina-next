@@ -239,7 +239,8 @@ async fn a_result_without_one_of_the_three_fields_is_recorded_as_no_result() {
 
 #[tokio::test]
 async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_next_step() {
-    let spec = task("Collect vendors", other(), "Collect five vendors.", &[]);
+    let mut spec = task("Collect vendors", other(), "Collect five vendors.", &[]);
+    spec.done_when = r#"{"nonempty_files":["receipts.csv"]}"#.into();
     let todo_a = json!({"what": "Approve sending the five vendor emails?", "why": "The run stopped at its skill's approval step.", "recommend": "Approve", "task": 1});
     let m = Magpie::keyed(
         approved,
@@ -287,9 +288,15 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
     answer_item(&core, todo, APPROVAL).await;
     wait_runs(&s, task, 2).await;
     assert_eq!(runs(&s, task).await[1].started_by, "agent");
-    let done_res =
-        "result: done\nstands: The five emails are sent.\nnext: Wait for the vendors' replies.";
-    let second = r.take_exit(done_res).await;
+    let done_res = "result: done\nstands: The five emails are sent.\nnext: Wait for the vendors' replies.\nartifacts: receipts.csv";
+    let second = r.take().await;
+    r.upload(
+        &second,
+        "receipts.csv",
+        b"1,sent\n2,sent\n3,sent\n4,sent\n5,sent\n",
+    )
+    .await;
+    r.exit(&second, done_res).await;
     let ans_line = format!(
         "\n\nThe person's answers:\n- Approve sending the five vendor emails? -> {APPROVAL}"
     );

@@ -40,6 +40,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }
             }, "name"),
             step: Step::ReadingAFile,
+            step_of: None,
             preview: Box::new(|args| {
                 let name = arg_str(args, "name").trim();
                 args["file_path"].as_str().map_or_else(|| name.to_owned(), |fp| format!("{name} {fp}"))

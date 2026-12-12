@@ -1,0 +1,124 @@
+{
+  "lina_view": 1,
+  "id": "view_3f9a1c20b7de",
+  "title": "Mix comparison",
+  "owner": "alpha",
+  "goal": "0f3b6c1e-5a7d-4c2b-9e10-2b7c4d5e6f70",
+  "sources": {
+    "mixes": {
+      "kind": "files",
+      "files": [
+        {
+          "id": "f_a1",
+          "repo": "album",
+          "path": "0f3b6c1e-5a7d-4c2b-9e10-2b7c4d5e6f70/mix-a.wav"
+        },
+        {
+          "id": "f_b2",
+          "repo": "album",
+          "path": "0f3b6c1e-5a7d-4c2b-9e10-2b7c4d5e6f70/mix-b.wav"
+        },
+        {
+          "id": "f_c3",
+          "repo": "album",
+          "path": "0f3b6c1e-5a7d-4c2b-9e10-2b7c4d5e6f70/mix-c.wav"
+        }
+      ]
+    },
+    "pick": {
+      "kind": "records",
+      "single": true,
+      "file": {
+        "repo": "album",
+        "path": "0f3b6c1e-5a7d-4c2b-9e10-2b7c4d5e6f70/view_3f9a1c20b7de/data/pick.json"
+      },
+      "fields": {
+        "chosen": {
+          "type": "item",
+          "of": "mixes"
+        }
+      }
+    },
+    "notes": {
+      "kind": "records",
+      "file": {
+        "repo": "album",
+        "path": "0f3b6c1e-5a7d-4c2b-9e10-2b7c4d5e6f70/view_3f9a1c20b7de/data/notes.json"
+      },
+      "fields": {
+        "item": {
+          "type": "item",
+          "of": "mixes"
+        },
+        "at": {
+          "type": "text"
+        },
+        "note": {
+          "type": "text"
+        }
+      }
+    }
+  },
+  "layout": [
+    {
+      "id": "listen",
+      "kind": "preview",
+      "of": "mixes",
+      "labels": "hidden"
+    },
+    {
+      "id": "pick",
+      "kind": "choice",
+      "of": "mixes",
+      "one": true,
+      "source": "pick",
+      "key": "chosen"
+    },
+    {
+      "id": "memo",
+      "kind": "memo",
+      "of": "mixes",
+      "source": "notes",
+      "fields": [
+        {
+          "key": "at",
+          "label": "Where"
+        },
+        {
+          "key": "note",
+          "label": "Comment"
+        }
+      ]
+    },
+    {
+      "id": "all_notes",
+      "kind": "collection",
+      "source": "notes",
+      "fields": [
+        {
+          "key": "item",
+          "label": "Mix"
+        },
+        {
+          "key": "at",
+          "label": "Where"
+        },
+        {
+          "key": "note",
+          "label": "Comment"
+        }
+      ],
+      "hide": []
+    }
+  ],
+  "actions": {
+    "notes": [
+      "add",
+      "set",
+      "remove"
+    ],
+    "pick": [
+      "set"
+    ]
+  }
+}

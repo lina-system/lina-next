@@ -1,5 +1,7 @@
 //! Originals an agent read in a turn (lina#1899), stored whole or by digest.
 
+mod dates;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -8,8 +10,10 @@ use crate::store::{StoreError, Transaction};
 use crate::talk::Turn;
 
 /// DB computes sha256/bytes so stored body never disagrees with its metadata; sources_once deduplicates repeats.
-const KEEP_WHOLE: &str = "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
-    VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($6::text, 'UTF8')), 'hex'), octet_length($6::text), $6::text)
+const KEEP_WHOLE: &str = "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body,
+        published_on, period_start, period_end)
+    VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($6::text, 'UTF8')), 'hex'), octet_length($6::text), $6::text,
+        $7::text::date, $8::text::date, $9::text::date)
     ON CONFLICT DO NOTHING";
 const KEEP_REFERENCE: &str =
     "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes)
@@ -76,10 +80,22 @@ pub async fn keep(
     let (agent, kind) = (turn.agent.as_str(), original.kind.as_str());
     match &original.held {
         Held::Whole(text) => {
+            let dates = dates::extract(text);
+            let (start, end) = dates.period.unzip();
             transaction
                 .execute(
                     KEEP_WHOLE,
-                    &[&agent, &turn.id, &message_id, &kind, &original.origin, text],
+                    &[
+                        &agent,
+                        &turn.id,
+                        &message_id,
+                        &kind,
+                        &original.origin,
+                        text,
+                        &dates.published.map(|d| d.to_string()),
+                        &start.map(|d| d.to_string()),
+                        &end.map(|d| d.to_string()),
+                    ],
                 )
                 .await?;
         }

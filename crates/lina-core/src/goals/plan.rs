@@ -10,12 +10,14 @@ use crate::nodes::{Grant, Os};
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
 
+/// `added_turn` and `dropped_turn` name the turn that saved the change, none outside a turn (lina#827).
 const ADD: &str = "INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, repo, base, brief, skills,
-                                           tool, doer, after, purpose, needs, secrets)
+                                           tool, doer, after, purpose, needs, secrets, added_turn)
     SELECT $1, g.goal_id, (SELECT coalesce(max(n), 0) + 1 FROM goals.tasks WHERE goal_id = g.goal_id),
-           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
     FROM goals.goals g WHERE g.goal_id = $2 AND g.state = 'open'";
-const DROP: &str = "UPDATE goals.tasks SET state = 'dropped', state_why = $3, state_at = now()
+const DROP: &str =
+    "UPDATE goals.tasks SET state = 'dropped', state_why = $3, state_at = now(), dropped_turn = $4
     WHERE task_id = $1 AND goal_id = $2 AND state = 'planned'";
 const LINKED: &str = "SELECT goal_id FROM goals.goals WHERE task_id = $1";
 const LIVE_RUN: &str =
@@ -146,6 +148,17 @@ pub async fn plan_change(
     add: &[NewTask],
     drop: &[(TaskId, &str)],
 ) -> Result<Vec<TaskId>, StoreError> {
+    plan_change_in(transaction, goal, add, drop, None).await
+}
+
+/// [`plan_change`] saved by the goal turn `turn`, which each added and dropped task names.
+pub async fn plan_change_in(
+    transaction: &Transaction<'_>,
+    goal: GoalId,
+    add: &[NewTask],
+    drop: &[(TaskId, &str)],
+    turn: Option<Uuid>,
+) -> Result<Vec<TaskId>, StoreError> {
     lock(transaction).await?;
     let mut added = Vec::new();
     for task in add {
@@ -173,6 +186,7 @@ pub async fn plan_change(
                 &task.purpose,
                 &Json(&task.needs),
                 &Json(&task.secrets),
+                &turn,
             ],
         )
         .await?;
@@ -183,7 +197,7 @@ pub async fn plan_change(
         added.push(id);
     }
     for (task, why) in drop {
-        if !exec_hit(transaction, DROP, &[&task.0, &goal.0, why]).await? {
+        if !exec_hit(transaction, DROP, &[&task.0, &goal.0, why, &turn]).await? {
             continue;
         }
         emit(transaction, Kind::Task, task.0, Some(goal.0)).await?;

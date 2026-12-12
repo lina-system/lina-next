@@ -10,8 +10,9 @@ const GRANT: &str =
     VALUES ($1, $2, $3, $4)
     ON CONFLICT (conversation_id, content_version)
         DO UPDATE SET summary = excluded.summary, granted_at = now(), used_at = NULL";
-const TAKE: &str = "UPDATE permissions.call_grants SET used_at = now()
-    WHERE conversation_id = $1 AND content_version = $2 AND summary = $3 AND used_at IS NULL";
+const TAKE: &str = "UPDATE permissions.call_grants SET used_at = clock_timestamp()
+    WHERE conversation_id = $1 AND content_version = $2 AND summary = $3 AND used_at IS NULL
+      AND (starts_with(content_version, 'act:') OR granted_at > clock_timestamp() - interval '24 hours')";
 /// The act a clarification question named, from the question on its call's row (crate::host).
 const ACT: &str = "SELECT question -> 'act' FROM talk.tool_calls
     WHERE conversation_id = $1 AND question ->> 'version' = $2 AND question ? 'act'

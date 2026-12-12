@@ -10,7 +10,7 @@ Adversaries try to break a change or a design. A finding survives only when a ru
 
 ## Frame
 
-The scope is what the person names. Otherwise it is the branch diff from its merge base with the base branch, through the working tree. State the intent with the **readback** skill, from the person's message, the commits, and the PR description. Ask the person when the intent is unclear.
+The scope is what the person names. Otherwise it is the branch diff from its merge base with the base branch, through the working tree. State the intent with the **readback** skill, from the person's message, the commits, and the PR description. When the intent is unclear, take the likeliest reading and state it as the intent in one line.
 
 ## Fan out
 

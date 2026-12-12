@@ -228,7 +228,7 @@ impl Ctx {
                 let t = NewTask {
                     title: "Write it".into(),
                     purpose: "Write it".into(),
-                    done_when: "it is written".into(),
+                    done_when: r#"{"nonempty_files":["notes.md","out/data.csv"]}"#.into(),
                     kind: TaskKind::Other { doer: None },
                     brief: "write".into(),
                     skills: vec![],
@@ -1198,4 +1198,80 @@ async fn a_commit_that_saves_after_a_failure_does_not_block_the_person_marking_t
         "the record of the commit was aborted by a deadlock"
     );
     assert_eq!(c.failures(r).await.last().map(|f| f.2), Some(true));
+}
+
+/// The core's home can sit inside a checkout of another repository (a build folder in a source tree does). The inbox
+/// folder was left half made there, with a `.git` that is no repository, as a core stopped while it made it leaves it
+/// (lina#877). The check-out completes it and changes nothing around the home.
+#[tokio::test]
+async fn checking_out_the_inbox_never_touches_a_repository_around_the_cores_home() {
+    let root = folder("around");
+    // The repository around: one file of its own, committed.
+    let around = root.join("around");
+    fs::create_dir_all(&around).unwrap();
+    git(&root, &["init", "--quiet", "around"]);
+    fs::write(
+        around.join("kept.txt"),
+        "the surrounding repository's own file",
+    )
+    .unwrap();
+    git(&around, &["add", "kept.txt"]);
+    commit_as(
+        &around,
+        "Someone",
+        "someone@example.com",
+        &["-m", "Their work"],
+    );
+    let before = lines(&git(&around, &["rev-parse", "HEAD"]));
+    // A forge whose inbox holds a commit.
+    let forge_dir = root.join("forge");
+    fs::create_dir_all(&forge_dir).unwrap();
+    git(&forge_dir, &["init", "--quiet", "--bare", "inbox.git"]);
+    let seed = root.join("seed");
+    git(
+        &root,
+        &[
+            "clone",
+            "--quiet",
+            forge_dir.join("inbox.git").to_str().unwrap(),
+            "seed",
+        ],
+    );
+    fs::write(seed.join("note.md"), "a note in the Desk").unwrap();
+    git(&seed, &["add", "note.md"]);
+    commit_as(&seed, "Seed", "seed@example.com", &["-m", "A note"]);
+    git(&seed, &["push", "--quiet", "origin", "HEAD"]);
+    // The core's home inside the repository around, its inbox folder half made.
+    let home = around.join("build").join("home");
+    fs::create_dir_all(home.join("desk").join("inbox").join(".git")).unwrap();
+
+    let inbox = home.join("desk").join("inbox");
+    let forge = Git::new(&forge_url(&forge_dir), &home);
+    forge.check_out_inbox().await.unwrap();
+
+    assert_eq!(
+        fs::read_to_string(around.join("kept.txt")).ok().as_deref(),
+        Some("the surrounding repository's own file"),
+        "checking out the inbox wrote over the repository around the core's home"
+    );
+    assert_eq!(lines(&git(&around, &["rev-parse", "HEAD"])), before);
+    assert!(!around.join("note.md").exists());
+    // The working copy left half made is completed and holds the inbox.
+    assert_eq!(
+        fs::read_to_string(inbox.join("note.md")).unwrap(),
+        "a note in the Desk"
+    );
+
+    // A working copy that is complete is kept as it is and follows the inbox.
+    git(&inbox, &["config", "test.kept", "yes"]);
+    fs::write(seed.join("note.md"), "the note, changed").unwrap();
+    commit_as(&seed, "Seed", "seed@example.com", &["-am", "Change it"]);
+    git(&seed, &["push", "--quiet", "origin", "HEAD"]);
+    forge.check_out_inbox().await.unwrap();
+    assert_eq!(
+        fs::read_to_string(inbox.join("note.md")).unwrap(),
+        "the note, changed"
+    );
+    assert_eq!(lines(&git(&inbox, &["config", "test.kept"])), ["yes"]);
+    assert_eq!(lines(&git(&around, &["rev-parse", "HEAD"])), before);
 }

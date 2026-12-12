@@ -16,7 +16,7 @@ macro_rules! steps {
 
         impl Step {
             #[allow(dead_code, reason = "the step test compares this with the talk contract")]
-            pub const ALL: [Step; 11] = [$(Self::$variant),*];
+            pub const ALL: [Step; 15] = [$(Self::$variant),*];
 
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $name),* }
@@ -36,6 +36,10 @@ steps! {
     Memory => "memory",
     Report => "report",
     AskingThePerson => "asking_the_person",
+    MakingAView => "making_a_view",
+    OpeningAView => "opening_a_view",
+    ChangingAView => "changing_a_view",
+    RemovingAView => "removing_a_view",
     Other => "other",
 }
 

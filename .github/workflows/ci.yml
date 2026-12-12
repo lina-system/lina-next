@@ -136,6 +136,9 @@ jobs:
       - name: The core's own turn loop stays deleted
         run: bash scripts/ci/check_core_loop_stays_deleted.sh
 
+      - name: Only a release changes CHANGELOG.md
+        run: python3 scripts/ci/check_changelog.py
+
       - name: Blob size check
         # Rejects a change that adds or modifies a binary or new file over 500 KiB.
         # Exceptions: .github/blob-size-allowlist.txt.

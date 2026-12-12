@@ -194,7 +194,14 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
     fs::create_dir_all(&forge).unwrap();
     git(&forge, &["init", "--quiet", "--bare", "inbox.git"]);
     let forge_url = format!("file://{}/{{repo}}.git", forge.display());
-    let (goal, task, run) = queued_task(&store, BIG_AND_SMALL).await;
+    let opts = TaskOpts {
+        title: "film",
+        purpose: "film",
+        done_when: r#"{"nonempty_files":["big.mp4","notes.md"]}"#,
+        brief: BIG_AND_SMALL,
+        ..Default::default()
+    };
+    let (goal, task, run) = queue_one(&store, "film", opts).await;
     let (_, token) = join_machine(&store, "filmer").await;
     let fake = Fake::start().await;
     let core = with_store(&db, &magpie, &fake, &["--forge", &forge_url]);

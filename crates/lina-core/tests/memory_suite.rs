@@ -71,6 +71,8 @@ mod secrets_check;
 mod session_backfill;
 #[path = "memory_suite/session_lines.rs"]
 mod session_lines;
+#[path = "memory_suite/source_dates.rs"]
+mod source_dates;
 #[path = "memory_suite/storage_backup.rs"]
 mod storage_backup;
 #[path = "memory_suite/storage_check.rs"]

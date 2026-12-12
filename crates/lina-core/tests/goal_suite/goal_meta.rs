@@ -245,7 +245,7 @@ async fn goal_open_refuses_a_goal_with_no_purpose() {
 #[tokio::test]
 async fn a_goal_its_session_ends_is_told_once_in_the_keepers_conversation() {
     let (db, s) = store("goal_end_told").await;
-    open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
+    reviewed_goal(&s, "Paint the shed").await;
     let m = keyed(vec![
         (
             "goal",

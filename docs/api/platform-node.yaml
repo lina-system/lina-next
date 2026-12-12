@@ -98,7 +98,7 @@ components:
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
         skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
-        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean}, value: {type: string, format: byte}}}}
+        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean, description: 'Always false: no value is handed in a file. Kept for nodes that read it.'}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
     Skills:
       type: object

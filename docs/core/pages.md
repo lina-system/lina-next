@@ -13,6 +13,14 @@ The `memory` domain stores two layers ([ARCHITECTURE.md](../../ARCHITECTURE.md#w
 - **Trust grades and lineage.** Lines carry trust grades `owner` > `agent` > `external`. `external` facts stay out of briefings until corroborated across independent sources or confirmed by the owner. Protected lines (`owner` grade or `in_file` from Forge markdown) cannot be overwritten by unilateral agent inference. Conflicting lines stay preserved as `contested` (`state`: `current | contested | replaced | ended`), audited in `memory.line_events`. Deleting a source message, channel message, or span cascades to remove dependent lines.
 - **Brain Forge index (`crates/lina-core/src/memory/pages.rs`).** Polls `--forge` at startup and every 10s, indexing `*.md` changes on the `brain` repo via `memory.index`, keeping line IDs and sources stable for unchanged lines, treating untagged markdown bullets as `owner`-grade, and tracking head commits in `memory.refine_marks`.
 
+## Source dates
+
+`memory.sources.read_at` records when the agent read the source. `published_on` is the calendar date in the document's own time zone. `period_start` and `period_end` are the inclusive dates of the data it covers. For example, a filing published in April can cover January through March and be read in June.
+
+The core reads explicit ISO dates from the masked text it keeps. It recognizes publication and filing headers, `article:published_time` and `datePublished` meta tags, and labeled period ranges in text and tables. An absent, invalid or conflicting date stays `NULL`. A period needs both dates in order. The publication date and period can each be unknown. Neither defaults to `read_at`. Migration `0230` leaves these fields empty for earlier sources. Digest-only references also have no document dates.
+
+Read these fields under the same agent scope as the source. For a passage, join `memory.spans` to `memory.sources` on `source_id` and check the passage with `memory.read_span` before citing it.
+
 ## Frozen session briefing
 
 Every conversation and goal session keeps a fixed leading prompt for prompt-cache hit rates:

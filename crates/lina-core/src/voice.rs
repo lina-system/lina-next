@@ -1051,7 +1051,7 @@ async fn ask(
     for _ in 0..=ANSWERS {
         let owner = Input::from_words(input::Client::Terminal, words);
         let Admission::Admitted(admitted) =
-            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner)
+            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner, None)
                 .await
                 .map_err(store::stored)?
         else {
@@ -1094,6 +1094,7 @@ async fn ask(
                             Some(Pointer {
                                 kind: PointerKind::Item,
                                 id: item,
+                                ..
                             }),
                         ..
                     } => match card(services, &item).await {
