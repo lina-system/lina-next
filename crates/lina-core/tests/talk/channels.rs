@@ -393,6 +393,7 @@ async fn desk_inbox_file_is_read_at_named_folder() {
         ))
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
+        .header("if-none-match", "*")
         .body("Bring the umbrella on Friday.\n")
         .send()
         .await

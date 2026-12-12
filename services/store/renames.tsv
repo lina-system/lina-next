@@ -194,7 +194,6 @@ index	work.tasks_pkey	goals.tasks_pkey
 index	work.todos_once	goals.todos_once
 index	work.todos_open	goals.todos_open
 index	work.todos_pkey	goals.todos_pkey
-rows	memory.events	public.events
 rows	work.settings	public.settings
 sequence	brain.line_events_event_id_seq	memory.line_events_event_id_seq
 sequence	brain.lines_line_id_seq	memory.lines_line_id_seq

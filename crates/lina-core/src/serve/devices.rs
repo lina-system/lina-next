@@ -22,7 +22,8 @@ use super::{
     App, AppState, JsonRes, Refusal, Res, etag_hash, json_body, json_field, json_trimmed, mint,
     now, tagged_bytes, tagged_stamped,
 };
-use crate::goals::{self, Ask, Asked};
+use crate::goals;
+use crate::nodes::{self, Ask, Asked};
 use crate::permissions::{self, PairingId};
 use crate::store::AgentId;
 
@@ -55,7 +56,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 }
 
 async fn machines(State(app): AppState, headers: HeaderMap) -> Res {
-    let machines = app.shared(async |tx| goals::machines(tx).await).await?;
+    let machines = app.shared(async |tx| nodes::machines(tx).await).await?;
     Ok(tagged_stamped(&headers, json!({"nodes": machines})))
 }
 
@@ -69,7 +70,7 @@ async fn node_invite(
     let name = json_trimmed(body, "name")
         .filter(|s| s.chars().count() <= NAME_LENGTH)
         .ok_or_else(|| Refusal::bad_request("invalid_name", "name must be 1 to 64 characters"))?;
-    let code = goals::invite_code();
+    let code = nodes::invite_code();
     app.shared(async |tx| {
         let Some(keeper) = goals::person(tx).await?.lina_agent else {
             return Ok(Err(Refusal::conflict(
@@ -78,7 +79,7 @@ async fn node_invite(
             )));
         };
         let invited =
-            goals::machine_invite(tx, &name, &AgentId::new(keeper), &code, goals::INVITE_LIFE)
+            nodes::machine_invite(tx, &name, &AgentId::new(keeper), &code, nodes::INVITE_LIFE)
                 .await?;
         Ok(invited.map(drop).ok_or_else(|| {
             Refusal::conflict("node_exists", "a node with this name has already joined")
@@ -86,7 +87,7 @@ async fn node_invite(
     })
     .await??;
     Ok(Json(
-        json!({"name": name, "code": code, "expires_in": goals::INVITE_LIFE.as_secs()}),
+        json!({"name": name, "code": code, "expires_in": nodes::INVITE_LIFE.as_secs()}),
     ))
 }
 
@@ -127,7 +128,7 @@ async fn sign_in(
 
 async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
     let asked = app
-        .shared(async |tx| goals::machine_ask(tx, &name, ask).await)
+        .shared(async |tx| nodes::machine_ask(tx, &name, ask).await)
         .await?;
     let (status, action) = match ask {
         Ask::Restart { .. } => (StatusCode::OK, "restart"),

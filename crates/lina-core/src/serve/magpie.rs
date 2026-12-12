@@ -38,21 +38,26 @@ const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh",
 /// A removed coding tool that older settings may still name (lina#973).
 const REMOVED_RUNNER: &str = "omo";
 
-/// A call's tokens by purpose from `public.model_calls`, falling back to ended turns without call rows.
+/// A call's tokens by purpose from `public.model_calls`, falling back to ended turns without call rows; and, per
+/// window, the calls the tokens leave out: those that answered with no token count, and those that failed.
 const AGENT_USAGE_SUMS: &str = "WITH edge AS (
         SELECT now() AS at,
             date_trunc('day', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS day,
             date_trunc('week', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS week,
             date_trunc('month', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS month
     ), spent AS (
-        SELECT started_at AS happened, purpose, usage FROM public.model_calls
+        SELECT started_at AS happened, purpose, usage, failed FROM public.model_calls
         UNION ALL
-        SELECT turns.ended_at, CASE conversations.kind WHEN 'goal' THEN 'goal_turn' ELSE 'turn' END, turns.usage
+        SELECT turns.ended_at, CASE conversations.kind WHEN 'goal' THEN 'goal_turn' ELSE 'turn' END, turns.usage, false
         FROM talk.turns JOIN talk.conversations USING (conversation_id)
         WHERE turns.state = 'complete' AND turns.ended_at IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM public.model_calls WHERE model_calls.turn_id = turns.turn_id)
     ), counted AS (
-        SELECT happened, purpose, greatest(0, CASE
+        -- Measured only when the gateway gave a number of tokens: `{}` or a count of null is no measure.
+        SELECT happened, purpose, failed, CASE WHEN jsonb_typeof(usage) = 'object' AND EXISTS (
+                SELECT FROM unnest(ARRAY['total_tokens', 'prompt_tokens', 'input_tokens', 'completion_tokens',
+                    'output_tokens']) AS field WHERE jsonb_typeof(usage -> field) = 'number')
+            THEN greatest(0, CASE
             WHEN jsonb_typeof(usage -> 'total_tokens') = 'number'
                 THEN (usage ->> 'total_tokens')::numeric::bigint
             ELSE coalesce((CASE
@@ -63,13 +68,19 @@ const AGENT_USAGE_SUMS: &str = "WITH edge AS (
                     WHEN jsonb_typeof(usage -> 'completion_tokens') = 'number' THEN usage ->> 'completion_tokens'
                     WHEN jsonb_typeof(usage -> 'output_tokens') = 'number' THEN usage ->> 'output_tokens'
                 END)::numeric::bigint, 0)
-            END) AS tokens
-        FROM spent WHERE jsonb_typeof(usage) = 'object'
+            END) END AS tokens
+        FROM spent
     )
     SELECT purpose,
         coalesce(sum(tokens) FILTER (WHERE happened >= day AND happened <= at), 0)::bigint,
         coalesce(sum(tokens) FILTER (WHERE happened >= week AND happened <= at), 0)::bigint,
-        coalesce(sum(tokens) FILTER (WHERE happened >= month AND happened <= at), 0)::bigint
+        coalesce(sum(tokens) FILTER (WHERE happened >= month AND happened <= at), 0)::bigint,
+        count(*) FILTER (WHERE tokens IS NULL AND NOT failed AND happened >= day AND happened <= at),
+        count(*) FILTER (WHERE tokens IS NULL AND NOT failed AND happened >= week AND happened <= at),
+        count(*) FILTER (WHERE tokens IS NULL AND NOT failed AND happened >= month AND happened <= at),
+        count(*) FILTER (WHERE failed AND happened >= day AND happened <= at),
+        count(*) FILTER (WHERE failed AND happened >= week AND happened <= at),
+        count(*) FILTER (WHERE failed AND happened >= month AND happened <= at)
     FROM counted CROSS JOIN edge GROUP BY purpose";
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -691,21 +702,60 @@ fn check_model(
 }
 
 #[derive(Clone, Copy, Default)]
-struct Sums {
+struct Windows {
     today: i64,
     week: i64,
     month: i64,
 }
 
-impl Sums {
-    fn add(&mut self, other: Sums) {
+impl Windows {
+    fn add(&mut self, other: Windows) {
         self.today += other.today;
         self.week += other.week;
         self.month += other.month;
     }
 
+    fn any(self) -> bool {
+        self.today > 0 || self.week > 0 || self.month > 0
+    }
+
+    fn view(self) -> Value {
+        json!({"today": self.today, "week": self.week, "month": self.month})
+    }
+
+    fn read(row: &tokio_postgres::Row, from: usize) -> Self {
+        Self {
+            today: row.get(from),
+            week: row.get(from + 1),
+            month: row.get(from + 2),
+        }
+    }
+}
+
+/// Tokens counted from the usage the gateway sent, and the calls they leave out: `unmeasured` answered with no token count,
+/// `failed` did not answer. A sum is whole only when both are zero.
+#[derive(Clone, Copy, Default)]
+struct Sums {
+    tokens: Windows,
+    unmeasured: Windows,
+    failed: Windows,
+}
+
+impl Sums {
+    fn add(&mut self, other: Sums) {
+        self.tokens.add(other.tokens);
+        self.unmeasured.add(other.unmeasured);
+        self.failed.add(other.failed);
+    }
+
+    fn any(self) -> bool {
+        self.tokens.any() || self.unmeasured.any() || self.failed.any()
+    }
+
     fn view(self, extra: Option<(&str, &str)>) -> Value {
-        let mut row = json!({"today": self.today, "week": self.week, "month": self.month});
+        let mut row = self.tokens.view();
+        row["unmeasured"] = self.unmeasured.view();
+        row["failed"] = self.failed.view();
         if let (Some((k, v)), Some(map)) = (extra, row.as_object_mut()) {
             map.insert(k.to_owned(), json!(v));
         }
@@ -725,9 +775,9 @@ async fn by_purpose(
             (
                 r.get(0),
                 Sums {
-                    today: r.get(1),
-                    week: r.get(2),
-                    month: r.get(3),
+                    tokens: Windows::read(r, 1),
+                    unmeasured: Windows::read(r, 4),
+                    failed: Windows::read(r, 7),
                 },
             )
         })
@@ -764,7 +814,7 @@ async fn agent_usage(State(app): AppState, headers: HeaderMap) -> Res {
     let no_agent = merge(app.shared(async |tx| by_purpose(tx, &zone).await).await?);
     let purposes: Vec<_> = purposes
         .into_iter()
-        .filter(|(_, s)| s.today > 0 || s.week > 0 || s.month > 0)
+        .filter(|(_, s)| s.any())
         .map(|(purpose, s)| s.view(Some(("purpose", &purpose))))
         .collect();
     Ok(tagged_stamped(

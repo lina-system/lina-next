@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use serde_json::json;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 use tokio::sync::{Mutex, MutexGuard};
@@ -20,7 +21,8 @@ use uuid::Uuid;
 use crate::artifacts;
 use crate::goals::RunId;
 use crate::large_files::{Pointer, Sha256};
-use crate::store::{self, Store, StoreError};
+use crate::store::{self, AgentId, Store, StoreError};
+use crate::talk::{self, Notice};
 
 pub const INBOX: &str = "inbox";
 pub const BRAIN: &str = "brain";
@@ -43,6 +45,9 @@ pub enum ForgeError {
     Missing,
     #[error("the forge has no repository named {0}, and the core cannot make one there")]
     NoRepository(String),
+    /// The file is no longer the version the writer read: its version now, or `None` when it is gone.
+    #[error("the file changed since it was read")]
+    Stale(Option<String>),
 }
 
 /// True when git reports that the target repository does not exist (as opposed to transport/auth failures).
@@ -237,6 +242,180 @@ impl Git {
         Ok(())
     }
 
+    /// One commit, with the version each file of it now has. With `expect`, the file at its path must still be the
+    /// version the writer read (`None`: no such file), or nothing is written and `Stale` names the version it is now.
+    async fn write(
+        &self,
+        repo: &str,
+        change: Change<'_>,
+        author: &Author,
+        message: &str,
+        expect: Option<(&str, Option<&str>)>,
+    ) -> Result<(String, Option<String>), ForgeError> {
+        let url = self.url(repo);
+        let mut written = None;
+        let commit = {
+            let (scratch, dir, head) = match self.open_clone(repo, "--depth=1").await {
+                Err(error) if repository_absent(&error) => {
+                    self.make_repository(repo).await?;
+                    self.open_clone(repo, "--depth=1").await?
+                }
+                opened => opened?,
+            };
+            let idx = scratch.0.join("index");
+            if let Some((path, was)) = expect {
+                let now = match &head {
+                    Some(h) => line(
+                        &dir,
+                        &["rev-parse", "--quiet", "--verify", &format!("{h}:{path}")],
+                    )
+                    .await
+                    .ok(),
+                    None => None,
+                };
+                if now.as_deref() != was {
+                    return Err(ForgeError::Stale(now));
+                }
+            }
+            let branch = line(&dir, &["symbolic-ref", "HEAD"]).await?;
+            let tree_arg = head.as_deref().unwrap_or("--empty");
+            git_idx(&dir, &idx, &["read-tree", tree_arg]).await?;
+            let (files, add) = match change {
+                Change::Write(files) => (files, false),
+                Change::Add(files) => (files, true),
+                Change::Remove(files) => {
+                    if let Some(h) = &head {
+                        for (path, bytes) in files {
+                            let hash = ["hash-object", "--stdin"];
+                            let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
+                            let at = format!("{h}:{path}");
+                            let rev = ["rev-parse", "--quiet", "--verify", &at];
+                            if line(&dir, &rev).await.ok() == Some(oid) {
+                                git_idx(&dir, &idx, &["rm", "-q", "--cached", "--", path]).await?;
+                            }
+                        }
+                    }
+                    (&[][..], false)
+                }
+            };
+            for (path, bytes) in files {
+                let hash = ["hash-object", "-w", "--stdin"];
+                let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
+                if expect.is_some_and(|(at, _)| at == path) {
+                    written = Some(oid.clone());
+                }
+                let listed = match &head {
+                    Some(h) => line(&dir, &["ls-tree", h, "--", path]).await?,
+                    None => String::new(),
+                };
+                if add && !listed.is_empty() {
+                    continue;
+                }
+                let mode = if listed.starts_with("100755 ") {
+                    "100755"
+                } else {
+                    "100644"
+                };
+                let entry = format!("{mode},{oid},{path}");
+                let upd = ["update-index", "--add", "--cacheinfo", &entry];
+                git_idx(&dir, &idx, &upd).await?;
+            }
+            let tree = trim_lossy(&git_idx(&dir, &idx, &["write-tree"]).await?);
+            let mut args = vec!["commit-tree", &tree, "-m", message];
+            if let Some(h) = head.as_deref()
+                && line(&dir, &["rev-parse", &format!("{h}^{{tree}}")]).await? == tree
+            {
+                h.to_owned()
+            } else {
+                if let Some(h) = &head {
+                    args.extend(["-p", h]);
+                }
+                let by = [
+                    ("GIT_AUTHOR_NAME", OsStr::new(&author.name)),
+                    ("GIT_AUTHOR_EMAIL", OsStr::new(&author.email)),
+                ];
+                let commit = trim_lossy(&git_in(&dir, &args, None, &by).await?);
+                // Non-forced push: if the branch moved, fail so the next pass retries on the new head.
+                let refspec = format!("{commit}:{branch}");
+                git(&dir, &["push", "--quiet", "--", &url, &refspec]).await?;
+                commit
+            }
+        };
+        if repo == INBOX
+            && let Err(error) = self.check_out().await
+        {
+            eprintln!("lina-core: checking out the inbox: {error}");
+        }
+        Ok((commit, written))
+    }
+
+    /// Writes one file only when it is still `was`, the version its writer read (`None`: the writer makes it).
+    /// Returns the commit and the file's new version. Another file of the repository changing meanwhile is no conflict.
+    pub async fn replace(
+        &self,
+        repo: &str,
+        path: &str,
+        bytes: Vec<u8>,
+        was: Option<&str>,
+        author: &Author,
+        message: &str,
+    ) -> Result<(String, String), ForgeError> {
+        let writes = self.lock().await;
+        self.replace_held(&writes, repo, path, bytes, was, author, message)
+            .await
+    }
+
+    /// [`Git::replace`] for a writer that holds the lock already, so that what it checked first still holds.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn replace_held(
+        &self,
+        _writes: &Writes<'_>,
+        repo: &str,
+        path: &str,
+        bytes: Vec<u8>,
+        was: Option<&str>,
+        author: &Author,
+        message: &str,
+    ) -> Result<(String, String), ForgeError> {
+        let files = [(path.to_owned(), bytes)];
+        let (commit, version) = self
+            .write(
+                repo,
+                Change::Write(&files),
+                author,
+                message,
+                Some((path, was)),
+            )
+            .await?;
+        Ok((commit, version.expect("the replaced file was written")))
+    }
+
+    /// A file's bytes and its version (the git blob id) at `commit`, or at the head.
+    pub async fn read_version(
+        &self,
+        repo: &str,
+        commit: Option<&str>,
+        path: &str,
+    ) -> Result<(Vec<u8>, String), ForgeError> {
+        let wanted = commit.unwrap_or("HEAD");
+        let (_s, dir) = self.open_fetch(repo, wanted, true).await?;
+        let version = line(
+            &dir,
+            &[
+                "rev-parse",
+                "--quiet",
+                "--verify",
+                &format!("FETCH_HEAD:{path}"),
+            ],
+        )
+        .await
+        .map_err(|_| ForgeError::Missing)?;
+        let bytes = git(&dir, &["cat-file", "blob", &version])
+            .await
+            .map_err(|_| ForgeError::Missing)?;
+        Ok((bytes, version))
+    }
+
     pub async fn check_out_inbox(&self) -> Result<(), ForgeError> {
         let _writes = self.writes.lock().await;
         self.check_out().await
@@ -245,9 +424,9 @@ impl Git {
     async fn check_out(&self) -> Result<(), ForgeError> {
         let (url, inbox) = (self.url(INBOX), &self.inbox);
         tokio::fs::create_dir_all(inbox).await?;
-        if !tokio::fs::try_exists(inbox.join(".git")).await? {
-            git(inbox, &["init", "--quiet"]).await?;
-        }
+        // Each time: git leaves a repository as it is and completes one left half made. With a `.git` here that is
+        // no repository, the fetch and the reset below would act on a repository around the home.
+        git(inbox, &["init", "--quiet"]).await?;
         let ls = ["ls-remote", "--", &url, "HEAD"];
         let head = match git(inbox, &ls).await {
             Ok(head) => head,
@@ -633,6 +812,91 @@ async fn outside_pointers(
     Ok(lines)
 }
 
+/// A file at the head of its repository.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub path: String,
+    pub bytes: Vec<u8>,
+    /// The version of the bytes, as [`Git::read_version`] names it.
+    pub version: String,
+    /// The commit that put the file at its path, as [`Git::born`] names it.
+    pub born: String,
+}
+
+/// The newest commit that added a file at `path`, empty when none did.
+async fn added(dir: &Path, path: &str) -> Result<String, ForgeError> {
+    let log = ["log", "-1", "--diff-filter=A", "--format=%H", "--", path];
+    line(dir, &log).await
+}
+
+impl Git {
+    /// The commit that put the file at this path: the newest one that added it. `None` when the path holds no file
+    /// now. A file removed and made again at the same path, and a file moved to another path, have another one.
+    pub async fn born(&self, repo: &str, path: &str) -> Result<Option<String>, ForgeError> {
+        let (_s, dir, head) = match self.open_clone(repo, NO_CONTENTS).await {
+            Err(error) if repository_absent(&error) => return Ok(None),
+            opened => opened?,
+        };
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        if line(&dir, &["ls-tree", "--name-only", &head, "--", path])
+            .await?
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        let commit = added(&dir, path).await?;
+        Ok((!commit.is_empty()).then_some(commit))
+    }
+
+    /// The files at the head that `wanted` picks by path, each read with its version and the commit that put it
+    /// there from one state of the repository, so the three belong together. None when there is no repository yet.
+    async fn keep(
+        &self,
+        repo: &str,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Kept>, ForgeError> {
+        let (_s, dir, head) = match self.open_clone(repo, NO_CONTENTS).await {
+            Err(error) if repository_absent(&error) => return Ok(Vec::new()),
+            opened => opened?,
+        };
+        let Some(head) = head else {
+            return Ok(Vec::new());
+        };
+        let tree = git(&dir, &["ls-tree", "-r", "-z", &head]).await?;
+        let mut kept = Vec::new();
+        for (mode, _, version, _, path) in parse_ls_tree(&tree) {
+            // Mode `100` skips symlinks (`120`) and submodules (`160`).
+            if !mode.starts_with("100") || !wanted(&path) {
+                continue;
+            }
+            let born = added(&dir, &path).await?;
+            if born.is_empty() {
+                continue;
+            }
+            let bytes = git(&dir, &["cat-file", "blob", &version]).await?;
+            kept.push(Kept {
+                path,
+                bytes,
+                version,
+                born,
+            });
+        }
+        Ok(kept)
+    }
+
+    /// The file at `path` as it is at the head, `None` when the path holds no file.
+    pub async fn kept(&self, repo: &str, path: &str) -> Result<Option<Kept>, ForgeError> {
+        Ok(self.keep(repo, |p| p == path).await?.pop())
+    }
+
+    /// Every file at the head whose path ends with `suffix`.
+    pub async fn kept_ending(&self, repo: &str, suffix: &str) -> Result<Vec<Kept>, ForgeError> {
+        self.keep(repo, |p| p.ends_with(suffix)).await
+    }
+}
+
 impl Forge for Git {
     async fn lock(&self) -> Writes<'_> {
         Writes {
@@ -648,82 +912,7 @@ impl Forge for Git {
         author: &Author,
         message: &str,
     ) -> Result<String, ForgeError> {
-        let url = self.url(repo);
-        let commit = {
-            let (scratch, dir, head) = match self.open_clone(repo, "--depth=1").await {
-                Err(error) if repository_absent(&error) => {
-                    self.make_repository(repo).await?;
-                    self.open_clone(repo, "--depth=1").await?
-                }
-                opened => opened?,
-            };
-            let idx = scratch.0.join("index");
-            let branch = line(&dir, &["symbolic-ref", "HEAD"]).await?;
-            let tree_arg = head.as_deref().unwrap_or("--empty");
-            git_idx(&dir, &idx, &["read-tree", tree_arg]).await?;
-            let (files, add) = match change {
-                Change::Write(files) => (files, false),
-                Change::Add(files) => (files, true),
-                Change::Remove(files) => {
-                    if let Some(h) = &head {
-                        for (path, bytes) in files {
-                            let hash = ["hash-object", "--stdin"];
-                            let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
-                            let at = format!("{h}:{path}");
-                            let rev = ["rev-parse", "--quiet", "--verify", &at];
-                            if line(&dir, &rev).await.ok() == Some(oid) {
-                                git_idx(&dir, &idx, &["rm", "-q", "--cached", "--", path]).await?;
-                            }
-                        }
-                    }
-                    (&[][..], false)
-                }
-            };
-            for (path, bytes) in files {
-                let hash = ["hash-object", "-w", "--stdin"];
-                let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
-                let listed = match &head {
-                    Some(h) => line(&dir, &["ls-tree", h, "--", path]).await?,
-                    None => String::new(),
-                };
-                if add && !listed.is_empty() {
-                    continue;
-                }
-                let mode = if listed.starts_with("100755 ") {
-                    "100755"
-                } else {
-                    "100644"
-                };
-                let entry = format!("{mode},{oid},{path}");
-                let upd = ["update-index", "--add", "--cacheinfo", &entry];
-                git_idx(&dir, &idx, &upd).await?;
-            }
-            let tree = trim_lossy(&git_idx(&dir, &idx, &["write-tree"]).await?);
-            let mut args = vec!["commit-tree", &tree, "-m", message];
-            if let Some(h) = head.as_deref()
-                && line(&dir, &["rev-parse", &format!("{h}^{{tree}}")]).await? == tree
-            {
-                h.to_owned()
-            } else {
-                if let Some(h) = &head {
-                    args.extend(["-p", h]);
-                }
-                let by = [
-                    ("GIT_AUTHOR_NAME", OsStr::new(&author.name)),
-                    ("GIT_AUTHOR_EMAIL", OsStr::new(&author.email)),
-                ];
-                let commit = trim_lossy(&git_in(&dir, &args, None, &by).await?);
-                // Non-forced push: if the branch moved, fail so the next pass retries on the new head.
-                let refspec = format!("{commit}:{branch}");
-                git(&dir, &["push", "--quiet", "--", &url, &refspec]).await?;
-                commit
-            }
-        };
-        if repo == INBOX
-            && let Err(error) = self.check_out().await
-        {
-            eprintln!("lina-core: checking out the inbox: {error}");
-        }
+        let (commit, _) = self.write(repo, change, author, message, None).await?;
         Ok(commit)
     }
 
@@ -859,16 +1048,48 @@ impl Forge for Git {
     }
 }
 
-const UNCOMMITTED: &str = "SELECT r.run_id, g.goal_id, g.area, t.title,
+/// The files the commit pass still owes the Desk, over `goals.artifacts a`, `goals.runs r` and `goals.tasks t`:
+/// the pass commits them and a goal's end is not told while one is left (`crate::goals::end`).
+macro_rules! owed {
+    () => {
+        "a.commit IS NULL AND r.state IN ('proven', 'accepted') AND t.kind <> 'code'"
+    };
+}
+pub(crate) use owed;
+
+const UNCOMMITTED: &str = concat!(
+    "SELECT r.run_id, g.goal_id, g.area, t.title,
         array_agg(a.name ORDER BY a.name), array_agg(a.sha256 ORDER BY a.name),
-        array_agg(CASE WHEN a.large THEN a.bytes END ORDER BY a.name)
+        array_agg(CASE WHEN a.large THEN a.bytes END ORDER BY a.name), g.agent
     FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
     JOIN goals.goals g USING (goal_id)
-    WHERE a.commit IS NULL AND r.state IN ('proven', 'accepted') AND t.kind <> 'code'
-    GROUP BY r.run_id, g.goal_id, g.area, t.title, r.state_at ORDER BY r.state_at";
+    WHERE ",
+    owed!(),
+    " GROUP BY r.run_id, g.goal_id, g.area, t.title, g.agent, r.state_at ORDER BY r.state_at"
+);
 
-const COMMITTED: &str =
-    "UPDATE goals.artifacts SET repo = $2, commit = $3 WHERE run_id = $1 AND commit IS NULL";
+const COMMITTED: &str = "UPDATE goals.artifacts SET repo = $2, commit = $3, committed_at = now()
+    WHERE run_id = $1 AND commit IS NULL";
+
+/// Failed passes in a row before the person is told: one pass alone can lose to a save that moved the branch.
+const TOLD_AFTER: i64 = 3;
+
+/// Adds one failed pass to the run's record and returns how many it has had. A run's files are committed once, so
+/// all its failed passes are in a row.
+const FAILED: &str = "WITH last AS (
+        SELECT n, cause FROM goals.commit_failures WHERE run_id = $1 ORDER BY n DESC LIMIT 1
+    ), same AS (
+        UPDATE goals.commit_failures f SET passes = f.passes + 1, last_at = clock_timestamp()
+        FROM last WHERE f.run_id = $1 AND f.n = last.n AND last.cause = $2 RETURNING 1
+    ), other AS (
+        INSERT INTO goals.commit_failures (run_id, n, cause)
+        SELECT $1, coalesce((SELECT n FROM last), 0) + 1, $2 WHERE NOT EXISTS (SELECT FROM same) RETURNING 1
+    )
+    SELECT (SELECT coalesce(sum(passes), 0) FROM goals.commit_failures WHERE run_id = $1) + 1
+    FROM (SELECT FROM same UNION ALL SELECT FROM other) written";
+
+const SAVED: &str = "UPDATE goals.commit_failures f SET saved_at = clock_timestamp()
+    WHERE f.run_id = $1 AND f.n = (SELECT max(n) FROM goals.commit_failures WHERE run_id = $1)";
 
 const MOVING: &str = "SELECT goal_id, area FROM goals.goals WHERE goal_id = ANY($1) AND area IS NOT NULL ORDER BY goal_id";
 
@@ -949,6 +1170,7 @@ pub async fn drive(store: &Store, home: &Path, forge: &impl Forge) {
         if let Err(error) = commit(store, home, forge, row).await {
             let run_id: Uuid = row.get(0);
             eprintln!("lina-core: run {run_id}: the commit to the forge: {error}");
+            report_store(failed(store, row, &cause(&error)).await);
         }
     }
     let folders = match forge.tree(INBOX).await {
@@ -1077,6 +1299,63 @@ enum CommitError {
     Store(#[from] StoreError),
 }
 
+/// What git says of a failed commit, in the core's own words. The first that fits is taken.
+const GIT_CAUSES: &[(&str, &str)] = &[
+    ("no space left", "no space left on device"),
+    ("disk quota", "disk quota exceeded"),
+    ("read-only file system", "read-only file system"),
+    ("authentication failed", "sign-in refused"),
+    ("could not read username", "sign-in refused"),
+    ("permission denied", "permission denied"),
+    ("access denied", "permission denied"),
+    ("could not resolve host", "forge not reached"),
+    ("unable to connect", "forge not reached"),
+    ("connection refused", "forge not reached"),
+    ("hook declined", "push refused"),
+    ("non-fast-forward", "the branch moved"),
+    ("fetch first", "the branch moved"),
+];
+
+/// The cause the record and the notice hold: the core's own words, never git's output, which can name a URL with
+/// its sign-in. The whole error stays on standard error.
+fn cause(error: &CommitError) -> String {
+    match error {
+        CommitError::Forge(git @ ForgeError::Git(name, detail)) => {
+            let said = detail.to_ascii_lowercase();
+            let known = GIT_CAUSES.iter().find(|(part, _)| said.contains(part));
+            let why = match known {
+                Some((_, why)) => why,
+                None if repository_absent(git) => "repository missing",
+                None => "failed",
+            };
+            format!("git {name}: {why}")
+        }
+        CommitError::Forge(ForgeError::Timeout(name)) => format!("git {name}: timed out"),
+        CommitError::Forge(ForgeError::Io(error)) => format!("git did not run: {}", error.kind()),
+        CommitError::Forge(ForgeError::Missing) => "the repository has no such version".to_owned(),
+        CommitError::Forge(ForgeError::NoRepository(_)) => "repository missing".to_owned(),
+        CommitError::Forge(ForgeError::Stale(_)) => "the file changed since it was read".to_owned(),
+        CommitError::Staged(error) => format!("a staged file cannot be read: {}", error.kind()),
+        CommitError::Store(_) => "the store did not take the commit".to_owned(),
+    }
+}
+
+/// Records the failed pass, and on the pass that makes `TOLD_AFTER` opens the one notice the run has.
+async fn failed(store: &Store, row: &Row, cause: &str) -> Result<(), StoreError> {
+    let (run, goal): (Uuid, Uuid) = (row.get(0), row.get(1));
+    store
+        .shared(async |tx| {
+            let passes: i64 = tx.query_one(FAILED, &[&run, &cause]).await?.get(0);
+            if passes == TOLD_AFTER {
+                let data = json!({"run": run, "task": row.get::<_, String>(3), "cause": cause});
+                let agent = AgentId::new(row.get::<_, String>(7));
+                talk::notice_add(tx, &agent, Notice::DeskFailing(&data), Some(goal)).await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
 async fn commit(
     store: &Store,
     home: &Path,
@@ -1106,7 +1385,17 @@ async fn commit(
     let commit = forge
         .commit(repo, Change::Write(&files), &Author::core(), &message)
         .await?;
-    exec(store, COMMITTED, &[&run.0, &repo, &commit]).await?;
+    store
+        .shared(async |tx| {
+            // The lock of the events comes before the rows of the files, the order every writer of those rows
+            // keeps (`goals::lock`): the other way round deadlocks with a person accepting a file.
+            if tx.execute(SAVED, &[&run.0]).await? > 0 {
+                talk::notice_desk_saved(tx, run.0).await?;
+            }
+            tx.execute(COMMITTED, &[&run.0, &repo, &commit]).await?;
+            Ok(())
+        })
+        .await?;
     let staged = home.join("artifacts").join(run.0.to_string());
     if let Err(error) = tokio::fs::remove_dir_all(&staged).await
         && error.kind() != io::ErrorKind::NotFound

@@ -3,15 +3,14 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::goals::cron::next_slot;
-use crate::goals::drive::{scoped_or, shared_or};
-use crate::goals::{self, Due, Fire, Job};
-use crate::store::{Store, StoreError, Transaction};
+use crate::scheduler::cron::next_slot;
+use crate::scheduler::{self, Due, Fire, Job};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::{self, Opener, Said, Turn};
 
 pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
     let mut turns = Vec::new();
-    for d in shared_or(store, async |tx| goals::routines_due(tx, now).await).await {
+    for d in shared_or(store, async |tx| scheduler::routines_due(tx, now).await).await {
         let Some(fire) = latest(d.routine.0, &d.cron, &d.zone, d.next_due, now) else {
             continue;
         };
@@ -22,12 +21,12 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {
 
 pub async fn jobs(store: &Store, now: DateTime<Utc>) -> Vec<Job> {
     let mut jobs = Vec::new();
-    for d in shared_or(store, async |tx| goals::jobs_due(tx, now).await).await {
+    for d in shared_or(store, async |tx| scheduler::jobs_due(tx, now).await).await {
         let Some(fire) = latest(d.routine.0, &d.cron, &d.zone, d.next_due, now) else {
             continue;
         };
         if shared_or(store, async |tx| {
-            goals::job_fire(tx, &d, fire.next_due).await
+            scheduler::job_fire(tx, &d, fire.next_due).await
         })
         .await
         {
@@ -68,7 +67,8 @@ fn latest(
     }
 }
 
-/// Moves `next_due` (taking events lock before conversation lock, matching every goals change) and queues the turn.
+/// Moves `next_due` (taking the events lock before the conversation lock, as every domain change does) and queues
+/// the turn.
 async fn fire_once(
     tx: &Transaction<'_>,
     due: &Due,
@@ -77,7 +77,7 @@ async fn fire_once(
     let Some(row) = talk::agent(tx, &due.keeper).await? else {
         return Ok(None);
     };
-    if !goals::routine_fire(tx, due, fire).await? {
+    if !scheduler::routine_fire(tx, due, fire).await? {
         return Ok(None);
     }
     Ok(Some(
@@ -92,4 +92,26 @@ async fn fire_once(
         )
         .await?,
     ))
+}
+
+/// A store failure is reported and the tick goes on: the next tick finds the routine due again.
+async fn shared_or<T: Default>(
+    store: &Store,
+    work: impl AsyncFnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+) -> T {
+    store.shared(work).await.unwrap_or_else(|e| {
+        store::report(&e);
+        T::default()
+    })
+}
+
+async fn scoped_or<T: Default>(
+    store: &Store,
+    agent: &AgentId,
+    work: impl AsyncFnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+) -> T {
+    store.scoped(agent, work).await.unwrap_or_else(|e| {
+        store::report(&e);
+        T::default()
+    })
 }

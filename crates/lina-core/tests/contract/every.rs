@@ -10,8 +10,9 @@ use std::{
 };
 
 use lina_core::{
-    goals::{self, EndedBy, NewRun, RoutineChange, StartedBy, cron},
-    permissions,
+    goals::{self, EndedBy, NewRun, StartedBy},
+    nodes, permissions,
+    scheduler::{RoutineChange, cron},
     store::{AgentId, Store},
     talk,
 };
@@ -53,6 +54,8 @@ struct Call {
     body: Option<Value>,
     bytes: Option<&'static [u8]>,
     on_newest: bool,
+    /// The Desk file whose version (its ETag) the write names; `Some("")` makes a new file.
+    read: Option<String>,
     open: bool,
 }
 fn to(p: impl Into<String>) -> Call {
@@ -77,6 +80,12 @@ fn bytes(p: impl Into<String>, b: &'static [u8]) -> Call {
 impl Call {
     fn on_newest(mut self) -> Self {
         seq! { self.on_newest = true; self }
+    }
+    fn read_first(mut self, file: impl Into<String>) -> Self {
+        seq! { self.read = Some(file.into()); self }
+    }
+    fn making(self) -> Self {
+        self.read_first("")
     }
     fn open(mut self) -> Self {
         seq! { self.open = true; self }
@@ -120,6 +129,7 @@ async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
         seq! {
             if !call.open { let refused = send(call.req(core, method)).await; assert_eq!(refused.status, 401, "{} {}", row.operation, call.path); answers.push(refused); req = req.header("x-lina-token", TOKEN); }
             if call.on_newest { let r = send(to("/settings").req(core, "GET").header("x-lina-token", TOKEN)).await; req = req.header("if-match", etag_of(&r)); }
+            match call.read.as_deref() { Some("") => req = req.header("if-none-match", "*"), Some(file) => { let r = send(to(file).req(core, "GET").header("x-lina-token", TOKEN)).await; req = req.header("if-match", etag_of(&r)); } None => {} }
         }
         let ans = send(req).await;
         seq! {
@@ -172,10 +182,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         let alpha = AgentId::new("alpha");
         assert!(goals::todo_close(tx, reopen, Some(""), EndedBy::Person, None).await?);
         let notice = talk::notice_add(tx, &alpha, talk::Notice::Word("The train leaves at nine."), Some(goal.0)).await?;
-        seq! { goals::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE public.nodes SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {}})]).await?; }
+        seq! { nodes::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE public.nodes SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {}})]).await?; }
         let pairing = permissions::pairing_start(tx, "phone", "ABCDEFGHJK", Duration::from_secs(60)).await?;
         let silent = goals::run_queue(tx, water, NewRun { brief: "water", started_by: StartedBy::Plan, tool: None }).await?.unwrap();
-        let shed = goals::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?.unwrap();
+        let shed = nodes::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?.unwrap();
         goals::run_claim(tx, shed, &["codex".to_owned()], &[], Duration::ZERO).await?;
         Ok((notice, pairing, silent))
     };
@@ -237,6 +247,26 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             .unwrap()
     };
     let (forge, large_files) = (desk::forge(&out), desk::empty_store().await);
+    // A view the Desk holds before the core starts, made as an agent's call makes one.
+    let view = {
+        let git = lina_core::forge::Git::new(&forge.url, &out.join("seed-home"));
+        let access = lina_core::views::access::DeskAccess {
+            store: &store,
+            forge: &git,
+        };
+        let inbox = lina_core::views::Place {
+            repo: "inbox",
+            goal: None,
+        };
+        lina_core::views::make(&git, &access, "alpha", &inbox, &desk::queue())
+            .await
+            .unwrap()
+    };
+    let lina_core::views::Shown::Records { version: vbase, .. } = &view.sources["items"] else {
+        panic!("the seeded view has no items");
+    };
+    let vid = view.definition["id"].as_str().unwrap();
+    let vedit = |request: &str| json!({"id": vid, "source": "items", "base": vbase, "request_id": request, "change": {"add": {"values": {"title": "Contract draft", "state": "waiting"}}}});
     let (stdout, stderr) = (out.join("stdout"), out.join("stderr"));
     let hi = || stream_reply("Hello.");
     let mut rs = vec![hi(), hi(), quotas(), usage()];
@@ -258,6 +288,14 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (g, p, t, ro, s) = (goal.0, packed.0, open_todo.0, reopen.0, silent.0);
     let (r, n, y, z) = (run.0, notice.0, yearly.0, NO_ITEM);
     let (dp, f1, f2, bus) = (desk::PLAN, &forge.first, &forge.second, b"Take the bus.\n");
+    // An allowance names the file the owner's screen showed, so the row sends what the read answered.
+    let shown = get(
+        &core,
+        "GET /desk/access",
+        &format!("/desk/access?repo=inbox&path={dp}"),
+    )
+    .await
+    .json();
     let (col, hi) = (
         json!({"color": "#112233"}),
         json!({"parts": [{"type": "text", "text": "Hi."}]}),
@@ -323,9 +361,15 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "GET /desk/lookup" => to(format!("/desk/lookup?repo=inbox&path={g}/notes.md")), to("/desk/lookup?repo=nowhere&path=notes.md");
         "goals" "POST /desk/accept" => with("/desk/accept", json!({"repo": "inbox", "path": format!("{g}/notes.md")})), with("/desk/accept", json!({}));
         "goals" "GET /desk/search" => to("/desk/search?q=train"), to("/desk/search?q=");
-        "goals" "PUT /desk/file" => bytes(format!("/desk/file?repo=inbox&path={dp}"), bus), bytes("/desk/file?repo=nowhere&path=notes.md", bus);
-        "goals" "POST /desk/large-file" => with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9_000_000})), with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9}));
-        "goals" "POST /desk/restore" => with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})), with("/desk/restore", json!({}));
+        "goals" "PUT /desk/file" => bytes(format!("/desk/file?repo=inbox&path={dp}"), bus).read_first(format!("/desk/file?repo=inbox&path={dp}")), bytes(format!("/desk/file?repo=inbox&path={dp}"), bus);
+        "goals" "POST /desk/large-file" => with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9_000_000})).making(), with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9})).making();
+        "goals" "POST /desk/restore" => with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})).read_first(format!("/desk/file?repo=inbox&path={dp}")), with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})).making();
+        "goals" "GET /desk/views" => to("/desk/views");
+        "goals" "GET /desk/view" => to(format!("/desk/view?id={vid}")), to("/desk/view?id=view_000000000000");
+        "goals" "POST /desk/view/edit" => with("/desk/view/edit", vedit("contract-1")), with("/desk/view/edit", vedit("contract-2"));
+        "permissions" "GET /desk/access" => to(format!("/desk/access?repo=inbox&path={dp}")), to("/desk/access?repo=inbox&path=none.md");
+        "permissions" "POST /desk/access/allow" => with("/desk/access/allow", json!({"repo": "inbox", "path": dp, "file": shown["file"], "agent": "alpha", "can": "read"})), with("/desk/access/allow", json!({}));
+        "permissions" "POST /desk/access/revoke" => with("/desk/access/revoke", json!({"repo": "inbox", "path": dp, "agent": "alpha"})), with("/desk/access/revoke", json!({}));
         "goals" "POST /goals/items/{id}/area" => with(format!("/goals/items/{g}/area"), area.clone()), with(format!("/goals/items/{z}/area"), area);
         "platform" "GET /agents/{agent}/automations" => to("/agents/alpha/automations"), to("/agents/nobody/automations");
         "platform" "POST /agents/{agent}/automations/{id}/pause" => to(format!("/agents/alpha/automations/{y}/pause")), to(format!("/agents/beta/automations/{y}/pause"));

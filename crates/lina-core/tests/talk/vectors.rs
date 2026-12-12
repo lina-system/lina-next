@@ -70,9 +70,14 @@ fn counting(calls: &Arc<AtomicUsize>) -> impl Fn(&str) -> Embed + Send + 'static
 }
 
 fn lines_about(core: &Core, needle: &str) -> Vec<String> {
-    core.stderr()
-        .into_iter()
+    about(&core.stderr(), needle)
+}
+
+fn about(lines: &[String], needle: &str) -> Vec<String> {
+    lines
+        .iter()
         .filter(|l| l.contains(needle))
+        .cloned()
         .collect()
 }
 
@@ -213,10 +218,11 @@ async fn vectors_errors_too_long_and_model_checks() {
         let m = Magpie::start(rs! { says("네, 기억해 둘게요.") });
         m.models(["other-model"]);
         m.embeddings(concept);
-        let core = Core::start(&db, &m);
-        assert!(lines_about(&core, "LINA_EMBEDDING_MODEL").is_empty());
+        let mut core = Core::start(&db, &m);
         say(&core, FACT).await;
         embedded(&db, 2).await;
+        // A line that is not there is checked on all the core wrote: one read late would pass unseen.
+        assert!(about(&core.stop_reading(), "LINA_EMBEDDING_MODEL").is_empty());
     }
     {
         let db = alpha_db("talk_vectors_unlisted");
@@ -225,9 +231,10 @@ async fn vectors_errors_too_long_and_model_checks() {
             Magpie::start(rs! { says("네, 기억해 둘게요."), search("나비"), says("찾았어요.") });
         m.models(["other-model"]);
         m.embeddings_each(counting(&calls));
-        let core = Core::start(&db, &m);
+        let mut core = Core::start(&db, &m);
+        // The core prints the startup check's line before it listens; stderr is read on a thread of its own.
+        core.logged("does not know the embedding model").await;
         let refused = lines_about(&core, "does not know the embedding model");
-        assert!(refused.len() == 1);
         has! { &refused[0]; "LINA_EMBEDDING_MODEL", "qwen3-embedding-8b", "magpie knows no model" };
         stays(&calls, 1).await;
         say(&core, FACT).await;
@@ -243,7 +250,7 @@ async fn vectors_errors_too_long_and_model_checks() {
                 .any(|h| h["ref"] == fact.as_str())
         );
         stays(&calls, 2).await;
-        assert!(lines_about(&core, "does not know the embedding model").len() == 1);
+        assert!(about(&core.stop_reading(), "does not know the embedding model").len() == 1);
     }
     {
         let db = alpha_db("talk_vectors_narrow");
@@ -254,11 +261,12 @@ async fn vectors_errors_too_long_and_model_checks() {
             seen.fetch_add(1, Ordering::SeqCst);
             Some(vec![1.0; 8])
         });
-        let core = Core::start(&db, &m);
-        let narrow = lines_about(&core, "narrower than");
-        assert!(narrow.len() == 1 && narrow[0].contains("LINA_EMBEDDING_MODEL"));
+        let mut core = Core::start(&db, &m);
+        core.logged("narrower than").await;
+        assert!(lines_about(&core, "narrower than")[0].contains("LINA_EMBEDDING_MODEL"));
         say(&core, FACT).await;
         stays(&calls, 1).await;
+        assert!(about(&core.stop_reading(), "narrower than").len() == 1);
     }
     {
         let db = alpha_db("talk_vectors_start_fails");
@@ -271,20 +279,22 @@ async fn vectors_errors_too_long_and_model_checks() {
                 concept(t)
             }
         });
-        let core = Core::start(&db, &m);
-        assert!(
-            lines_about(&core, "does not know the embedding model").is_empty()
-                && lines_about(&core, "was not checked at start").len() == 1
-        );
+        let mut core = Core::start(&db, &m);
+        core.logged("was not checked at start").await;
         say(&core, FACT).await;
         embedded(&db, 2).await;
+        let lines = core.stop_reading();
+        assert!(
+            about(&lines, "does not know the embedding model").is_empty()
+                && about(&lines, "was not checked at start").len() == 1
+        );
     }
     {
         let db = alpha_db("talk_vectors_unknown");
         let calls = Arc::new(AtomicUsize::new(0));
         let m = Magpie::start(rs! { says("네, 기억해 둘게요."), says("네.") });
         m.embeddings_each(counting(&calls));
-        let core = Core::start(&db, &m);
+        let mut core = Core::start(&db, &m);
         say(&core, FACT).await;
         until("reported unknown model", || async {
             let r = lines_about(&core, "does not know the embedding model");
@@ -295,6 +305,6 @@ async fn vectors_errors_too_long_and_model_checks() {
         .await;
         say(&core, "다시 한번.").await;
         stays(&calls, 1).await;
-        assert!(lines_about(&core, "does not know the embedding model").len() == 1);
+        assert!(about(&core.stop_reading(), "does not know the embedding model").len() == 1);
     }
 }

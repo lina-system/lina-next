@@ -316,7 +316,8 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
     .await;
 }
 
-pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
+/// `desk`: the core commits the files of runs to a forge, so a goal's end waits for them (`end::admit`).
+pub async fn pass(store: &Store, desk: bool) -> (Vec<Turn>, Vec<Say>) {
     verify::drive(store).await;
     let now = SystemTime::now().into();
     let went = go_ahead(store, now).await;
@@ -339,7 +340,7 @@ pub async fn pass(store: &Store) -> (Vec<Turn>, Vec<Say>) {
             Driven::None => {}
         }
     }
-    turns.extend(end::admit(store).await);
+    turns.extend(end::admit(store, desk).await);
     (turns, says)
 }
 

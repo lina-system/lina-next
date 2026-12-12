@@ -5,9 +5,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::common::*;
 use chrono::{DateTime, TimeDelta, Utc};
-use lina_core::goals::cron::{self, RoutineError};
-use lina_core::goals::tick::tick;
-use lina_core::goals::{RoutineChange, RoutineId};
+use lina_core::scheduler::cron::{self, RoutineError};
+use lina_core::scheduler::tick::tick;
+use lina_core::scheduler::{RoutineChange, RoutineId};
 
 const PROMPT: &str = "Write down what changed.";
 

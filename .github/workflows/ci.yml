@@ -104,6 +104,9 @@ jobs:
       - name: Store migrations remove no data
         run: python3 scripts/ci/check_migration_data.py --base HEAD^1
 
+      - name: Core domains cross only along the architecture's arrows
+        run: python3 scripts/ci/check_domain_boundaries.py
+
       - name: Released store migrations are immutable
         run: |
           git fetch --no-tags --depth=2 origin 'refs/tags/v*:refs/tags/v*'
@@ -132,6 +135,9 @@ jobs:
 
       - name: The core's own turn loop stays deleted
         run: bash scripts/ci/check_core_loop_stays_deleted.sh
+
+      - name: Only a release changes CHANGELOG.md
+        run: python3 scripts/ci/check_changelog.py
 
       - name: Blob size check
         # Rejects a change that adds or modifies a binary or new file over 500 KiB.

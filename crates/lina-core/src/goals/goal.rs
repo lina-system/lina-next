@@ -47,14 +47,15 @@ const AREA: &str = "UPDATE goals.goals SET area = $2, changed_at = now(), wake_t
 const RETRO: &str = "INSERT INTO goals.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
 const CURRENT_AREA: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
+const KEPT_AREA: &str = "SELECT area FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 const WAKE: &str = "UPDATE goals.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1 WHERE goal_id = $1 AND state = 'open'";
 const FOLDERS: &str = "SELECT goal_id, title, area, floor(extract(epoch FROM created_at))::bigint, state = 'done' FROM goals.goals";
 const LINE_SET: &str = "WITH g AS (UPDATE goals.goals SET line = $2 WHERE goal_id = $1 RETURNING 'goal' AS kind, goal_id),
          t AS (UPDATE goals.tasks SET line = $2 WHERE task_id = $1 RETURNING 'task', goal_id),
          w AS (UPDATE goals.todos SET line = $2 WHERE todo_id = $1 RETURNING 'todo', goal_id)
     SELECT * FROM g UNION ALL SELECT * FROM t UNION ALL SELECT * FROM w";
-const DECISION_ADD: &str = "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why)
-    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8 FROM goals.goals WHERE goal_id = $1";
+const DECISION_ADD: &str = "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why, turn_id)
+    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8, $9 FROM goals.goals WHERE goal_id = $1";
 const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND todo_id IS NULL AND message_id = $2 AND sentence = $3)";
 
@@ -208,6 +209,16 @@ pub enum AreaSet {
     Invalid,
 }
 
+/// The area of a goal this agent keeps, `None` inside when the goal has none yet. `None` when the agent keeps no such
+/// goal.
+pub async fn goal_area_kept(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    agent: &str,
+) -> Result<Option<Option<String>>, StoreError> {
+    query_opt_col(tx, KEPT_AREA, &[&goal.0, &agent]).await
+}
+
 pub async fn goal_area_by_person(
     tx: &Transaction<'_>,
     goal: GoalId,
@@ -337,6 +348,8 @@ pub struct Decision<'a> {
     pub todo: Option<TodoId>,
     pub message: Option<i64>,
     pub why: Option<&'a str>,
+    /// The goal turn that records it, none outside a turn (lina#827).
+    pub turn: Option<Uuid>,
 }
 
 /// Records one decision and marks the goal changed, deduplicating a person sentence from the same message.
@@ -368,6 +381,7 @@ pub async fn decision_add(
             &decision.todo.map(|t| t.0),
             &decision.message,
             &decision.why,
+            &decision.turn,
         ],
     )
     .await?;

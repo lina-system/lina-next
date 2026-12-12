@@ -13,13 +13,13 @@ A correction says the output was wrong; the fix belongs in what produced it. Bac
 
 1. **Pin the scope.** Name the output the lesson came from (the correction, the failed cycle, the review finding) and the sources it implicates: the docs, rules, skills or code that produced it. If neither is named, take the person's last correction and the files it concerns as the scope, say so in one line, and continue; with no correction to take, ask for the output and stop. Every later step stays inside this scope.
 2. **Measure.** Call `skill_view` with "re0-memo" on the output. Its lessons, each a class with its evidence and the owner it names, are what the remaining steps carry back. When it finds no lesson, report that and stop.
-3. **Question.** Call `skill_view` with "elon" on the requirements and rules in scope that the lessons touch. Skip it when the scope holds no requirement or rule. Stop at its approval gate; what the person approves is carried out, and what is declined stays as it was.
-4. **Consolidate.** Call `skill_view` with "ssotize" so each lesson lives in the owner `re0-memo` named and every other copy in scope becomes a reference. Skip it when nothing in scope duplicates or contradicts a lesson. Stop at its approval gate; what the person approves is carried out, and what is declined stays as it was.
+3. **Question.** Call `skill_view` with "elon" on the requirements and rules in scope that the lessons touch. Skip it when the scope holds no requirement or rule. What it carries out stands; what it leaves at its approval stop stays as it was and waits for step 9.
+4. **Consolidate.** Call `skill_view` with "ssotize" so each lesson lives in the owner `re0-memo` named and every other copy in scope becomes a reference. Skip it when nothing in scope duplicates or contradicts a lesson. What it carries out stands; what it leaves at its approval gate stays as it was and waits for step 9.
 5. **Refresh.** Call `skill_view` with "re0" on each owner the steps above changed, so it reads as though the lesson had always been there. Skip it when no owner changed.
 6. **Tighten.** Call `skill_view` with "debloat" on prose or code in scope that is correct and current but padded, AI slop included. Skip it when nothing is bloated.
 7. **Realign.** Call `skill_view` with "re0-order" on each listing in scope whose order no longer follows one principle. Skip it when no listing drifted.
 8. **Hand off punctuation.** If the changed text has em-dashes or look-alikes, ask the person to run `dedash` on it; if it has Korean prose or label rows joined by middle dots, `dedot`. Name the files to pass.
-9. **Report** each step as ran, skipped with its reason, or handed off, and name each lesson with the owner it landed in.
+9. **Report** each step as ran, skipped with its reason, or handed off, and name each lesson with the owner it landed in. End with one `Approval stop` for everything `elon` and `ssotize` left to the person, so a run stops once; what the person approves is carried out, and what is declined stays as it was.
 
 ## Rules
 

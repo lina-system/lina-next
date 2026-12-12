@@ -12,7 +12,7 @@ LINA requires a Magpie model gateway to run. `lina-mock-magpie` (`crates/lina-mo
 | `{"fail": <status>}` / `{"refuse": {status, body, headers?}}` | HTTP error (`408`/`429`/`5xx` retry up to 3x; `400` fatal) |
 | `{"parts": {"parts", "usage?"}}` / `{"hold": [...]}` / `"cut"` | ordered mixed deltas, open hang, or premature EOF |
 
-Embeddings (`/embeddings`) return `404` on CLI; engine tests set `LINA_MOCK_MAGPIE`.
+Embeddings (`/embeddings`) return `404` on CLI; engine tests set `LINA_MOCK_MAGPIE`. A test sets the vectors with `embeddings`, the `usage` a reply carries with `embedding_usage`, and reads every request with `embedding_requests`.
 
 ## `scripts/mock-core.sh`
 

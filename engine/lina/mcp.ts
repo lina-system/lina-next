@@ -9,9 +9,19 @@ import type { MCPToolDetails } from "../packages/coding-agent/src/tools/details/
 import type { McpServerSpec } from "./frames";
 
 class FrameMcpManager extends MCPManager {
-	constructor(cwd: string) { super(cwd, async () => ({ configs: {}, exaApiKeys: [], sources: {} })); }
+	readonly #servers: Map<string, McpServerSpec>;
+	constructor(cwd: string, servers: readonly McpServerSpec[]) {
+		super(cwd, async () => ({ configs: {}, exaApiKeys: [], sources: {} }));
+		this.#servers = new Map(servers.map(server => [server.name, server]));
+	}
 	override getTools(...args: Parameters<MCPManager["getTools"]>): CustomTool<TSchema, MCPToolDetails>[] {
-		return super.getTools(...args).map(tool => keepingAnswers(Object.assign(tool, { loadMode: "essential" as const })));
+		return super.getTools(...args).map(tool => {
+			const server = tool.mcpServerName && this.#servers.get(tool.mcpServerName);
+			if (!server || !tool.mcpToolName) throw new Error(`No server for MCP tool ${tool.name}`);
+			const modes = server.tool_modes;
+			tool.loadMode = modes && Object.hasOwn(modes, tool.mcpToolName) ? modes[tool.mcpToolName] : server.load_mode;
+			return keepingAnswers(tool);
+		});
 	}
 	// Never reconnect a server that timed out at open; only recover already-connected servers.
 	override reconnectServer(...args: Parameters<MCPManager["reconnectServer"]>): Promise<MCPServerConnection | null> {
@@ -84,7 +94,7 @@ function masked(text: string, server: McpServerSpec): string {
 setMcpSpawn(spec => spawnManagedChild(spec, { ownProcessGroup: false }));
 
 export async function connectMcp(servers: readonly McpServerSpec[], cwd: string): Promise<MCPManager> {
-	const manager = new FrameMcpManager(cwd);
+	const manager = new FrameMcpManager(cwd, servers);
 	const configs = Object.fromEntries(servers.map(s => [s.name, ("command" in s
 		? { type: "stdio", command: s.command, args: s.args, env: s.env, envPolicy: "literal", timeout: s.timeout_ms }
 		: { type: "http", url: s.url, headers: s.headers, headerPolicy: "origin-locked", timeout: s.timeout_ms }) as MCPServerConfig]));

@@ -86,7 +86,7 @@ ALLOWED = {
     # `migrate` moves its ledger from the old schema, and the tests write stores and reports of before the move.
     "crates/lina-core/src/main.rs": {"store"},
     "crates/lina-core/tests/memory_suite/migrate.rs": {"store", "settings key", "events source"},
-    "crates/lina-core/tests/memory_suite/data_report.rs": {"store"},
+    "crates/lina-core/tests/memory_suite/data_report.rs": {"store", "events source"},
     # The core moves each agent's folder once, and the notes say where it was.
     "crates/lina-core/src/world/folders.rs": {"agent folder"},
     "crates/lina-core/src/serve.rs": {"agent folder"},

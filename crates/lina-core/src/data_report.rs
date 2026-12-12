@@ -109,6 +109,12 @@ struct Rows {
 
 type Part = (i64, Digest);
 
+/// The row's `xmin` as a bigint (`v.x`), beside the current snapshot's `xmax` (`s.cur`), for `FROM <table> AS t, {NOW}`.
+const NOW: &str = "(SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS cur) AS s, \
+    LATERAL (SELECT t.xmin::text::bigint AS x) AS v";
+/// Whether the before report's snapshot (`$1`) saw the row: frozen, or committed before it.
+const SEEN: &str = "(v.x < 3 OR pg_visible_in_snapshot((s.cur - ((s.cur - v.x) & 4294967295))::text::xid8, $1::text::pg_snapshot))";
+
 // Fix text formatting session locals so identical rows hash identically across servers.
 const SETTINGS: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO'; \
     SET LOCAL IntervalStyle = 'postgres'; SET LOCAL bytea_output = 'hex'; \
@@ -218,6 +224,118 @@ async fn scan(
     Ok((old, added))
 }
 
+/// A migration that sets one column of a table from one value to another in place: its rows then differ from a report
+/// taken before it, though no row was lost. `table` is the table's name now.
+struct InPlace {
+    migration: &'static str,
+    table: &'static str,
+    column: &'static str,
+    from: &'static str,
+    to: &'static str,
+}
+
+/// 0212 names the goals domain as the source of its change events (services/store/migrations/0212_events_source_goals.sql).
+const IN_PLACE: &[InPlace] = &[InPlace {
+    migration: "0212",
+    table: "public.events",
+    column: "source",
+    from: "work",
+    to: "goals",
+}];
+
+/// Rows of a table set in place by a migration that ran after the before report, and rows added beside them.
+struct SetInPlace {
+    set: i64,
+    added: i64,
+}
+
+/// Whether a table differs from the before report only by an `IN_PLACE` migration that ran after that report. The rows
+/// that migration wrote are the ones whose `xmin` is its ledger row's, since `migrate` commits each migration with its
+/// ledger row in one transaction. They must all hold `to`; with `from` put back, they and the rows the report already
+/// saw must give the report's count and digest. Any other change to the table, a row written again later, or the
+/// migration applied before the report, stays a change.
+async fn set_in_place(
+    tx: &Transaction<'_>,
+    name: &str,
+    columns: &[String],
+    boundary: &str,
+    prev: Part,
+) -> Result<Option<SetInPlace>, Error> {
+    let Some(rule) = IN_PLACE
+        .iter()
+        .find(|r| r.table == name && columns.iter().any(|c| c == r.column))
+    else {
+        return Ok(None);
+    };
+    let (schema, table) = name.split_once('.').expect("schema.table");
+    let ledger = tx
+        .query_opt(
+            &format!(
+                "SELECT v.x, {SEEN} FROM public.schema_migrations AS t, {NOW} WHERE t.version = $2"
+            ),
+            &[&boundary, &rule.migration],
+        )
+        .await?;
+    let Some(ledger) = ledger else {
+        return Ok(None);
+    };
+    let (by, seen): (i64, bool) = (ledger.get(0), ledger.get(1));
+    if seen {
+        return Ok(None);
+    }
+    let cols: Vec<_> = columns
+        .iter()
+        .map(|c| {
+            if c == rule.column {
+                format!(
+                    "CASE WHEN v.x = $2 THEN $3::text ELSE t.{q} END",
+                    q = quote(c)
+                )
+            } else {
+                format!("t.{}", quote(c))
+            }
+        })
+        .collect();
+    let sql = format!(
+        "SELECT part, count(*), sum(('x' || substr(h, 1, 16))::bit(64)::bigint)::text, \
+         sum(('x' || substr(h, 17, 16))::bit(64)::bigint)::text, count(*) FILTER (WHERE NOT set_to) \
+         FROM (SELECT md5(ROW({row})::text) AS h, t.{col} IS NOT DISTINCT FROM $4 AS set_to, \
+         CASE WHEN {SEEN} THEN 'seen' WHEN v.x = $2 THEN 'set' ELSE 'added' END AS part \
+         FROM {s}.{t} AS t, {NOW}) AS r GROUP BY part",
+        row = cols.join(", "),
+        col = quote(rule.column),
+        s = quote(schema),
+        t = quote(table)
+    );
+    let (mut seen, mut set, mut added) = ((0, Digest::default()), (0, Digest::default()), 0);
+    for r in tx
+        .query(&sql, &[&boundary, &by, &rule.from, &rule.to])
+        .await?
+    {
+        let half = |i| {
+            r.get::<_, String>(i)
+                .parse::<i128>()
+                .map(|s| s as u64)
+                .expect("bigint sum")
+        };
+        let part = (
+            r.get::<_, i64>(1),
+            Digest {
+                high: half(2),
+                low: half(3),
+            },
+        );
+        match r.get::<_, &str>(0) {
+            "seen" => seen = part,
+            "set" if r.get::<_, i64>(4) == 0 => set = part,
+            "set" => return Ok(None),
+            _ => added = part.0,
+        }
+    }
+    let total = (seen.0 + set.0, seen.1 + set.1);
+    Ok((set.0 > 0 && total == prev).then_some(SetInPlace { set: set.0, added }))
+}
+
 async fn compare(
     tx: &Transaction<'_>,
     before: &Report,
@@ -309,6 +427,19 @@ async fn compare(
                 table: name,
                 rows: total.0,
             });
+        } else if let Some(found) =
+            set_in_place(tx, &name, &columns, &before.boundary, prev).await?
+        {
+            cmp.rewritten.push(Rows {
+                table: name.clone(),
+                rows: found.set,
+            });
+            if found.added > 0 {
+                cmp.added_rows.push(Rows {
+                    table: name,
+                    rows: found.added,
+                });
+            }
         } else {
             cmp.changed.push(Changed {
                 table: name,

@@ -63,6 +63,8 @@ const READ_THROUGH: &str = "UPDATE talk.notices AS notice SET read_at = now()
     WHERE notice.read_at IS NULL
       AND notice.at <= (SELECT cursor.at FROM talk.notices AS cursor WHERE cursor.notice_id = $1)";
 const KNOWN: &str = "SELECT FROM talk.notices WHERE notice_id = $1";
+const DESK_SAVED: &str = "UPDATE talk.notices SET read_at = now()
+    WHERE kind = 'desk_failing' AND data ->> 'run' = $1 AND read_at IS NULL RETURNING notice_id";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Notice<'a> {
@@ -71,6 +73,7 @@ pub enum Notice<'a> {
     ToolFailing(&'a Value),
     ChannelFailing(&'a Value),
     ChannelSilent(&'a Value),
+    DeskFailing(&'a Value),
 }
 
 impl<'a> Notice<'a> {
@@ -81,6 +84,7 @@ impl<'a> Notice<'a> {
             Notice::ToolFailing(data) => ("tool_failing", Some(data), None),
             Notice::ChannelFailing(data) => ("channel_failing", Some(data), None),
             Notice::ChannelSilent(data) => ("channel_silent", Some(data), None),
+            Notice::DeskFailing(data) => ("desk_failing", Some(data), None),
         }
     }
 }
@@ -186,6 +190,15 @@ async fn mark_read(
 
 pub async fn notice_read(tx: &Transaction<'_>, notice: NoticeId) -> Result<NoticeRead, StoreError> {
     mark_read(tx, READ, notice).await
+}
+
+/// A run's files reached the Desk, so the notice that said they had not is closed without the person (lina#581).
+pub async fn notice_desk_saved(tx: &Transaction<'_>, run: Uuid) -> Result<(), StoreError> {
+    lock(tx).await?;
+    for row in tx.query(DESK_SAVED, &[&run.to_string()]).await? {
+        event(tx, row.get(0)).await?;
+    }
+    Ok(())
 }
 
 pub async fn notices_read_through(

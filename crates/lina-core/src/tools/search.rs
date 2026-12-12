@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio_postgres::Row;
 
 use super::{Needs, Step, Tools, arg_str, store_err};
-use crate::model::{self, Embed as _, Embedding};
+use crate::model::{self, Embed as _, EmbedFor, Embedding};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 
@@ -31,6 +31,7 @@ const LINE_PAGES: &str = "SELECT l.line_id, 'page:' || l.page_slug,
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let ctx = (
         needs.turn.agent.clone(),
+        needs.turn.id,
         needs.services.store.clone(),
         needs.services.embed.clone(),
     );
@@ -47,7 +48,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         None,
         |args| arg_str(args, "query").to_owned(),
         ctx,
-        |(agent, store, embed), args, _| async move { search(&store, &embed, &agent, &args).await },
+        |(agent, turn, store, embed), args, _| async move {
+            search(&store, &embed, &agent, turn, &args).await
+        },
     );
 }
 
@@ -55,6 +58,7 @@ async fn search(
     store: &Store,
     embed: &Embedding,
     agent: &AgentId,
+    turn: uuid::Uuid,
     args: &Value,
 ) -> Result<Value, Value> {
     let query = arg_str(args, "query");
@@ -66,7 +70,16 @@ async fn search(
     let limit = args["limit"]
         .as_i64()
         .map_or(DEFAULT_LIMIT, |n| n.clamp(1, MAX_LIMIT.into()) as i32);
-    let (vector, missing) = match embed.embed(&[query.to_owned()]).await {
+    let (vector, missing) = match embed
+        .embed(
+            &[query.to_owned()],
+            EmbedFor::Search {
+                agent: agent.clone(),
+                turn,
+            },
+        )
+        .await
+    {
         Ok(vectors) => (Some(model::vector_text(&vectors[0])), None),
         Err(error) => (None, Some(error.into_message())),
     };

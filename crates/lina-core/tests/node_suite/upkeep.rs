@@ -3,7 +3,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use lina_core::goals::{self, MachineId, RunId};
+use lina_core::goals::RunId;
+use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 
@@ -99,7 +100,7 @@ async fn tool_todos(store: &Store) -> i64 {
 }
 
 async fn tool_entry(store: &Store, name: &str) -> Option<Value> {
-    let machines = shared(store, async |tx| goals::machines(tx).await).await;
+    let machines = shared(store, async |tx| nodes::machines(tx).await).await;
     let tools = serde_json::to_value(&machines[0]).unwrap()["tools"].clone();
     tools
         .as_array()
@@ -191,7 +192,7 @@ async fn facts_of(store: &Store, machine: MachineId) -> Value {
 
 async fn shown_unconfined(store: &Store, name: &str) -> Vec<String> {
     shared(store, async |tx| {
-        Ok(goals::machines(tx)
+        Ok(nodes::machines(tx)
             .await?
             .into_iter()
             .find(|m| m.name == name)
@@ -344,15 +345,11 @@ async fn a_tool_that_breaks_while_a_run_is_on_it_lets_the_run_end_and_shows_in_t
     assert_eq!(h.run_state(running).await, "running");
 
     fs::write(&finish, "").unwrap();
-    let (state, exit_code) = eventually("the run did not end", async || {
-        let (state, _, exit_code, ..) = super::run_info(&h.store, running).await;
-        (state != "running").then_some((state, exit_code))
-    })
-    .await;
+    let (_, exit_code, result, _) = h.reaches(running, "unverified").await;
+    assert_eq!(exit_code, Some(0));
     assert_eq!(
-        (matches!(state.as_str(), "checking" | "proven"), exit_code),
-        (true, Some(0)),
-        "the run ended {state}"
+        result.as_deref(),
+        Some("result: done\nstands: The work is done.\nnext: Nothing.\n")
     );
     h.polls(machine, 2).await;
     assert_eq!(h.run_state(held).await, "queued");
@@ -417,7 +414,7 @@ async fn on_a_fresh_store_a_tool_that_is_not_on_the_machine_is_in_neither_list_a
     );
     let tools = h
         .shared(async |tx| {
-            Ok(serde_json::to_value(&goals::machines(tx).await?[0]).unwrap()["tools"].clone())
+            Ok(serde_json::to_value(&nodes::machines(tx).await?[0]).unwrap()["tools"].clone())
         })
         .await;
     assert!(

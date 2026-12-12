@@ -1,11 +1,17 @@
-//! Run secret injection, masking, leak detection, and cleanup tests (lina#1672).
+//! Run secret injection, masking, leak detection, and cleanup tests (lina#1672). A value reaches a run only in a
+//! variable and no file holds it (#843).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lina_core::goals::{self, RunId, TaskId, TaskKind};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use lina_core::goals::{self, GoalId, RunId, TaskId, TaskKind};
 use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::store::Store;
 use tokio::net::TcpListener;
@@ -14,7 +20,7 @@ use uuid::Uuid;
 use super::lina_node::{self, Runner, Scratch};
 use super::magpie::Magpie;
 use super::support::Database;
-use super::{TaskOpts, env, join_machine, queue_one, reaches, shared};
+use super::{TaskOpts, env, eventually, join_machine, queue_one, reaches, shared};
 
 const PASSWORD: &str = "mail-pass-7f3k9q";
 const KEY: &str =
@@ -70,6 +76,7 @@ struct SecretCtx {
     origin: Option<PathBuf>,
     folder: PathBuf,
     _runner: Option<Runner>,
+    core: Option<(String, String)>,
     name: &'static str,
 }
 
@@ -87,6 +94,7 @@ impl SecretCtx {
             origin,
             folder,
             _runner: None,
+            core: None,
             name,
         }
     }
@@ -103,32 +111,63 @@ impl SecretCtx {
         TaskKind::Other { doer: None }
     }
     async fn queue(&self, kind: TaskKind, brief: &str) -> (TaskId, RunId) {
-        let entry = |field: &str, env_var: &str, file| secrets::Entry {
-            item: "mail".into(),
-            field: field.into(),
-            env: env_var.into(),
-            file,
-        };
+        let (_, task, run) = self
+            .queue_with(kind, brief, vec![entry("password", "MAIL_PASSWORD", false)])
+            .await;
+        (task, run)
+    }
+    async fn queue_with(
+        &self,
+        kind: TaskKind,
+        brief: &str,
+        secrets: Vec<secrets::Entry>,
+    ) -> (GoalId, TaskId, RunId) {
         let opts = TaskOpts {
             title: "Sign in",
             purpose: "Sign in to the service.",
-            done_when: "RESULT.md says signed in",
+            done_when: r#"{"nonempty_files":["notes.md"]}"#,
             kind,
             brief,
-            secrets: vec![
-                entry("password", "MAIL_PASSWORD", false),
-                entry("key", "MAIL_KEY_FILE", true),
-            ],
+            secrets,
             ..Default::default()
         };
-        let (_, task, run) = queue_one(&self.store, "Sign in", opts).await;
-        (task, run)
+        queue_one(&self.store, "Sign in", opts).await
     }
     async fn start(&mut self) {
         let (_, token) = join_machine(&self.store, "box").await;
         let core = vault_core(self.name, &self.db, &self.magpie).await;
+        self.core = Some((core, token));
+        self.run_node(None);
+    }
+    /// Starts the runner again on the same folder; `through` is a stand-in for the core's address.
+    fn run_node(&mut self, through: Option<&str>) {
+        self._runner = None;
+        let (core, token) = self.core.as_ref().unwrap();
         let bin = lina_node::stand_in(&self.scratch.0);
-        self._runner = Some(Runner::start_at(&self.folder, &core, &token, 1, &bin, &[]));
+        self._runner = Some(Runner::start_at(
+            &self.folder,
+            through.unwrap_or(core),
+            token,
+            1,
+            &bin,
+            &[],
+        ));
+    }
+    fn core_home(&self) -> PathBuf {
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(self.name)
+    }
+    /// Every file of the runner's folder, the runner's home and the core's home that holds a value. The stand-in
+    /// tool's own files are the tool's, as a real tool's would be, and are not searched.
+    fn files_holding_a_value(&self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for root in [
+            &self.folder,
+            &lina_node::home(&self.folder),
+            &self.core_home(),
+        ] {
+            holding(root, &mut found);
+        }
+        found
     }
     async fn reaches(
         &self,
@@ -142,19 +181,113 @@ impl SecretCtx {
     }
 }
 
+/// The cause a run ends with when its task asks for a value as a file (#843).
+fn refused_as_a_file(item: &str, env: &str) -> String {
+    format!(
+        "secrets: \"{item}\" is asked for as a file in {env}, and a run is given values only in variables; it did not start"
+    )
+}
+
+fn entry(field: &str, env_var: &str, file: bool) -> secrets::Entry {
+    secrets::Entry {
+        item: "mail".into(),
+        field: field.into(),
+        env: env_var.into(),
+        file,
+    }
+}
+
+fn holding(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let (path, kind) = (entry.path(), entry.file_type().unwrap());
+        if kind.is_dir() {
+            holding(&path, found);
+        } else if kind.is_file() {
+            let bytes = fs::read(&path).unwrap_or_default();
+            let held = [PASSWORD.as_bytes(), KEY.as_bytes()]
+                .into_iter()
+                .chain(KEY.lines().map(str::as_bytes))
+                .any(|v| bytes.windows(v.len()).any(|w| w == v));
+            if held {
+                found.push(path);
+            }
+        }
+    }
+}
+
+/// What the run's tool sees while it runs: whether its task folder has a secrets folder, and how many files
+/// of the machine and its home hold the value.
+const LOOKS: &str = r#"if [ -e ../secrets ]; then echo "secrets folder: yes"; else echo "secrets folder: no"; fi
+echo "files with the value: $(grep -rlF -- "$MAIL_PASSWORD" ../../.. "$HOME" 2>/dev/null | wc -l | tr -d ' ')"
+"#;
+
 const PRINTS: &str = r#"echo "password: $MAIL_PASSWORD"
-cat "$MAIL_KEY_FILE"; echo
-sed -n 2p "$MAIL_KEY_FILE"
-echo "path: $MAIL_KEY_FILE"
-if [ -n "$(find "$MAIL_KEY_FILE" -perm 600)" ]; then echo "mode: 600"; else echo "mode: other"; fi
 echo 'signed in' > notes.md
 printf 'result: done\nstands: It is signed in.\nnext: Read the notes.\nartifacts: notes.md\n\nSee the notes.\n' > RESULT.md
 "#;
 
+fn log_of(c: &SecretCtx, task: TaskId) -> String {
+    fs::read_to_string(c.task_dir(task).join("log.txt")).unwrap()
+}
+
+fn printed<'a>(log: &'a str, prefix: &str) -> Option<&'a str> {
+    log.lines().find_map(|l| l.strip_prefix(prefix))
+}
+
+async fn secret_uses(c: &SecretCtx, run: RunId) -> i64 {
+    shared(&c.store, async |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT count(*) FROM permissions.secret_uses WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await?
+            .get(0))
+    })
+    .await
+}
+
+async fn stored_secrets(c: &SecretCtx, task: TaskId) -> serde_json::Value {
+    shared(&c.store, async |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT secrets FROM goals.tasks WHERE task_id = $1",
+                &[&task.0],
+            )
+            .await?
+            .get(0))
+    })
+    .await
+}
+
+async fn pid_in(path: &Path) -> i32 {
+    let text = eventually("the tool wrote no pid", async || {
+        fs::read_to_string(path).ok().filter(|p| p.ends_with('\n'))
+    })
+    .await;
+    text.trim().parse().unwrap()
+}
+
+async fn in_log(c: &SecretCtx, task: TaskId, line: &str) {
+    eventually(line, async || {
+        log_of_now(c, task).contains(line).then_some(())
+    })
+    .await;
+}
+
+fn log_of_now(c: &SecretCtx, task: TaskId) -> String {
+    fs::read_to_string(c.task_dir(task).join("log.txt")).unwrap_or_default()
+}
+
 #[tokio::test]
-async fn a_run_is_handed_its_variable_and_its_file_and_leaves_no_value_behind() {
+async fn a_run_gets_its_value_in_a_variable_and_no_file_holds_it_while_it_runs_or_after() {
     let mut c = SecretCtx::new("run_secrets_handed", false).await;
-    let (task, run) = c.queue(SecretCtx::other(), PRINTS).await;
+    let (task, run) = c
+        .queue(SecretCtx::other(), &format!("{LOOKS}{PRINTS}"))
+        .await;
     c.start().await;
     c.reaches(run, "proven").await;
     let stored = shared(&c.store, async |tx| {
@@ -166,32 +299,185 @@ async fn a_run_is_handed_its_variable_and_its_file_and_leaves_no_value_behind() 
     assert_eq!((stored.sha256, stored.bytes), (sent, 10));
     let tf = c.task_dir(task);
     assert!(!tf.join("upload").exists());
-    let log = fs::read_to_string(tf.join("log.txt")).unwrap();
-    let secrets = tf.join("secrets");
-    let printed = |prefix: &str| log.lines().find_map(|l| l.strip_prefix(prefix));
+    let log = log_of(&c, task);
+    assert_eq!(printed(&log, "secrets folder: "), Some("no"), "{log}");
+    assert_eq!(printed(&log, "files with the value: "), Some("0"), "{log}");
     assert_eq!(
-        printed("password: "),
+        printed(&log, "password: "),
         Some("[secret MAIL_PASSWORD]"),
         "{log}"
     );
-    assert!(log.contains("[secret MAIL_KEY_FILE]"), "{log}");
-    assert_eq!(
-        printed("path: ").map(Path::new),
-        Some(secrets.join("MAIL_KEY_FILE").as_path())
-    );
-    assert_eq!(printed("mode: "), Some("600"));
-    for v in [PASSWORD, KEY].into_iter().chain(KEY.lines()) {
-        assert!(!log.contains(v), "{v} is in {log}");
-    }
     let brief = fs::read_to_string(tf.join("brief.md")).unwrap();
     assert!(
-        brief.contains("MAIL_PASSWORD holds the item \"mail\". Use it. Never print it and never write it to a file.\nMAIL_KEY_FILE holds the path of a file that holds the item \"mail\". Use it. Never print the file and never copy it.\n"),
+        brief.contains("MAIL_PASSWORD holds the item \"mail\". Use it. Never print it and never write it to a file.\n"),
         "{brief}"
     );
-    for v in [PASSWORD].into_iter().chain(KEY.lines()) {
-        assert!(!brief.contains(v), "{v} is in {brief}");
+    assert!(!tf.join("secrets").exists());
+    assert_eq!(c.files_holding_a_value(), Vec::<PathBuf>::new());
+    assert_eq!(secret_uses(&c, run).await, 1);
+}
+
+#[tokio::test]
+async fn a_task_that_asks_for_a_file_does_not_start_and_its_value_is_never_read() {
+    let mut c = SecretCtx::new("run_secrets_file_asked", false).await;
+    let asks = vec![
+        entry("password", "MAIL_PASSWORD", false),
+        entry("key", "MAIL_KEY_FILE", true),
+    ];
+    let (_, file_task, file_run) = c
+        .queue_with(SecretCtx::other(), "touch ../tool-ran", asks)
+        .await;
+    let (_, old_task, old_run) = c
+        .queue_with(
+            SecretCtx::other(),
+            PRINTS,
+            vec![entry("password", "MAIL_PASSWORD", false)],
+        )
+        .await;
+    // A task stored before `file` was written to its description.
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks SET secrets = '[{\"item\": \"mail\", \"field\": \"password\", \"env\": \"MAIL_PASSWORD\"}]' WHERE task_id = $1",
+            &[&old_task.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let (file_before, old_before) = (
+        stored_secrets(&c, file_task).await,
+        stored_secrets(&c, old_task).await,
+    );
+    c.start().await;
+
+    let (cause, code, result, _) = c.reaches(file_run, "unverified").await;
+    assert_eq!(cause, refused_as_a_file("mail", "MAIL_KEY_FILE"));
+    assert_eq!((code, result), (None, None));
+    assert_eq!(secret_uses(&c, file_run).await, 0);
+    assert!(
+        !c.task_dir(file_task).exists(),
+        "the runner was given the run"
+    );
+
+    c.reaches(old_run, "proven").await;
+    assert_eq!(
+        printed(&log_of(&c, old_task), "password: "),
+        Some("[secret MAIL_PASSWORD]")
+    );
+    assert_eq!(secret_uses(&c, old_run).await, 1);
+
+    assert_eq!(stored_secrets(&c, file_task).await, file_before);
+    assert_eq!(stored_secrets(&c, old_task).await, old_before);
+    assert_eq!(c.files_holding_a_value(), Vec::<PathBuf>::new());
+}
+
+#[derive(Clone)]
+struct OldCore {
+    core: String,
+    client: reqwest::Client,
+}
+
+/// Stands in for a core from before #843: it hands every secret as a file, as a task that asked for one was.
+async fn as_an_old_core(
+    State(old): State<OldCore>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Bytes) {
+    let resp = old
+        .client
+        .post(format!("{}{}", old.core, uri.path()))
+        .header(AUTHORIZATION, &headers[AUTHORIZATION])
+        .header(CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap();
+    let mut bytes = resp.bytes().await.unwrap();
+    if uri.path().ends_with("/poll")
+        && let Ok(mut answer) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && let Some(handed) = answer["run"]["secrets"].as_array_mut()
+    {
+        for one in handed {
+            one["file"] = true.into();
+        }
+        bytes = serde_json::to_vec(&answer).unwrap().into();
     }
-    assert!(!secrets.exists());
+    (status, bytes)
+}
+
+#[tokio::test]
+async fn a_runner_asked_for_a_file_by_an_older_core_starts_no_tool_and_writes_no_value() {
+    let mut c = SecretCtx::new("run_secrets_old_core", false).await;
+    let (_, task, run) = c
+        .queue_with(
+            SecretCtx::other(),
+            "touch ../tool-ran",
+            vec![entry("password", "MAIL_PASSWORD", false)],
+        )
+        .await;
+    c.start().await;
+    c._runner = None;
+    let old = OldCore {
+        core: c.core.as_ref().unwrap().0.clone(),
+        client: reqwest::Client::new(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let through = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().fallback(as_an_old_core).with_state(old);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    c.run_node(Some(&through));
+
+    let line = refused_as_a_file("mail", "MAIL_PASSWORD");
+    let (cause, code, result, _) = c.reaches(run, "unverified").await;
+    assert!(cause.starts_with(&format!("exit: {line}")), "{cause}");
+    assert_eq!((code, result), (None, None));
+    let tf = c.task_dir(task);
+    assert!(!tf.join("tool-ran").exists());
+    assert!(!tf.join("secrets").exists());
+    assert!(log_of(&c, task).contains(&line));
+    assert_eq!(c.files_holding_a_value(), Vec::<PathBuf>::new());
+}
+
+#[tokio::test]
+async fn a_stopped_run_and_a_runner_killed_and_started_again_leave_no_value_in_a_file() {
+    const WAITS: &str = "echo \"password: $MAIL_PASSWORD\"\necho $$ > ../tool.pid\nsleep 30\n";
+    let mut c = SecretCtx::new("run_secrets_stopped", false).await;
+    let (goal, stopped_task, stopped) = c
+        .queue_with(
+            SecretCtx::other(),
+            &format!("{LOOKS}{WAITS}"),
+            vec![entry("password", "MAIL_PASSWORD", false)],
+        )
+        .await;
+    c.start().await;
+    pid_in(&c.task_dir(stopped_task).join("tool.pid")).await;
+    in_log(&c, stopped_task, "files with the value: 0").await;
+    in_log(&c, stopped_task, "secrets folder: no").await;
+    assert!(shared(&c.store, async |tx| goals::goal_stop(tx, goal, "no").await).await);
+    c.reaches(stopped, "cancelled").await;
+    let log = log_of(&c, stopped_task);
+    assert_eq!(
+        printed(&log, "password: "),
+        Some("[secret MAIL_PASSWORD]"),
+        "{log}"
+    );
+    assert_eq!(c.files_holding_a_value(), Vec::<PathBuf>::new());
+
+    let (killed_task, _) = c
+        .queue(SecretCtx::other(), &format!("{LOOKS}{WAITS}"))
+        .await;
+    let tool = pid_in(&c.task_dir(killed_task).join("tool.pid")).await;
+    in_log(&c, killed_task, "files with the value: 0").await;
+    c._runner = None;
+    assert_eq!(c.files_holding_a_value(), Vec::<PathBuf>::new());
+    c.run_node(None);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(c.files_holding_a_value(), Vec::<PathBuf>::new());
+    assert!(!c.task_dir(killed_task).join("secrets").exists());
+    // SAFETY: kill(2) on the process group the killed runner left behind.
+    unsafe { libc::kill(-tool, libc::SIGKILL) };
 }
 
 #[tokio::test]

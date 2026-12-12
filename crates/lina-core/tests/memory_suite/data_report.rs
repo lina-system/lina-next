@@ -288,3 +288,84 @@ async fn a_role_under_row_level_security_is_refused() {
     eq! { out.status.code(), Some(1), "{out:?}" };
     ok! { said.contains("lina_app is neither a superuser nor bypasses row-level security") && !refused.exists(), "{said}" };
 }
+
+/// Change events as a store below migration 0212 holds them: the goals domain's under `work`, beside other sources.
+const EVENTS: &str = "(source, kind, id) VALUES ('work', 'goal', 'g-1'), ('work', 'task', 't-1'), ('talk', 'turn', 'u-1'), ('agents', 'agent', 'ada')";
+
+/// A store of v0.0.1-alpha.1.1 (migrations up to 0208) with `EVENTS`, its report, and the store migrated to the end.
+async fn events_upgraded(name: &str) -> (support::Unmigrated, tokio_postgres::Client, PathBuf) {
+    let (store, c) = crate::migrate::store_below("0209").await;
+    batch! { c, &format!("INSERT INTO public.events {EVENTS}") };
+    let before = file(&format!("{name}_before"));
+    cli_ok(&report(&store.owner_dsn("lina"), &before, None));
+    store.migrate("lina");
+    (store, c, before)
+}
+
+fn compared(dsn: &str, name: &str, before: &Path) -> (Option<i32>, Value) {
+    let after = file(name);
+    let out = report(dsn, &after, Some(before));
+    (out.status.code(), read_json(&after)["compared"].clone())
+}
+
+#[tokio::test]
+async fn the_event_sources_0212_renames_after_the_report_are_rewritten_rows_not_a_change() {
+    let (store, c, before) = events_upgraded("data_report_0212").await;
+    let dsn = store.owner_dsn("lina");
+    eq! { rows! { c, "SELECT source FROM public.events ORDER BY seq" => |r| r.get::<_, String>(0) }, ["goals", "goals", "talk", "agents"] };
+    let (code, cmp) = compared(&dsn, "data_report_0212_after", &before);
+    eq! { (code, &cmp["changed"], &cmp["rewritten"]), (Some(0), &json!([]), &json!([{"table": "public.events", "rows": 2}])) };
+    // An event the upgraded core appends is an addition beside them.
+    batch! { c, "INSERT INTO public.events (source, kind, id) VALUES ('goals', 'goal', 'g-2')" };
+    let (code, cmp) = compared(&dsn, "data_report_0212_added", &before);
+    eq! { (code, &cmp["changed"], &cmp["rewritten"]), (Some(0), &json!([]), &json!([{"table": "public.events", "rows": 2}])) };
+    ok! { cmp["added_rows"].as_array().unwrap().contains(&json!({"table": "public.events", "rows": 1})), "{cmp}" };
+
+    // A report of v0.0.1-alpha.1, when the table was memory.events, pairs the same way.
+    let (old, c) = crate::migrate::store_below("0204").await;
+    batch! { c, &format!("INSERT INTO memory.events {EVENTS}") };
+    let before = file("data_report_0212_alpha_1_before");
+    cli_ok(&report(&old.owner_dsn("lina"), &before, None));
+    old.migrate("lina");
+    let (_, cmp) = compared(
+        &old.owner_dsn("lina"),
+        "data_report_0212_alpha_1_after",
+        &before,
+    );
+    eq! { (&cmp["changed"], &cmp["rewritten"]), (&json!([]), &json!([{"table": "public.events", "rows": 2}])) };
+}
+
+#[tokio::test]
+async fn any_other_change_to_the_events_stays_a_change() {
+    let changed =
+        |table_rows: i64| json!([{"table": "public.events", "before_rows": 4, "rows": table_rows}]);
+    for (case, sql, rows) in [
+        ("another column", "UPDATE public.events SET kind = 'moved' WHERE id = 't-1'", 4),
+        ("another source", "UPDATE public.events SET source = 'goals' WHERE source = 'talk'", 4),
+        ("a renamed row deleted and written again", "CREATE TEMP TABLE e AS SELECT * FROM public.events WHERE id = 'g-1';
+            DELETE FROM public.events WHERE id = 'g-1'; INSERT INTO public.events OVERRIDING SYSTEM VALUE SELECT * FROM e", 4),
+        ("a renamed row written again in place", "UPDATE public.events SET source = 'goals' WHERE id = 'g-1'", 4),
+        ("a row gone", "DELETE FROM public.events WHERE id = 'u-1'", 3),
+    ] {
+        let (store, c, before) = events_upgraded(&format!("data_report_0212_{}", case.replace(' ', "_"))).await;
+        batch! { c, sql };
+        let (code, cmp) = compared(&store.owner_dsn("lina"), &format!("data_report_0212_{}_after", case.replace(' ', "_")), &before);
+        eq! { (code, &cmp["changed"]), (Some(1), &changed(rows)), "{case}" };
+    }
+}
+
+#[tokio::test]
+async fn the_rename_of_0212_once_reported_is_no_excuse_for_a_later_one() {
+    // 0212 ran before this report: the same statement run again afterwards is a change like any other.
+    let (store, c, _) = events_upgraded("data_report_0212_seen").await;
+    batch! { c, "INSERT INTO public.events (source, kind, id) VALUES ('work', 'goal', 'g-3')" };
+    let before = file("data_report_0212_seen_before");
+    cli_ok(&report(&store.owner_dsn("lina"), &before, None));
+    batch! { c, "UPDATE public.events SET source = 'goals' WHERE source = 'work'" };
+    let (code, cmp) = compared(
+        &store.owner_dsn("lina"),
+        "data_report_0212_seen_after",
+        &before,
+    );
+    eq! { (code, &cmp["changed"], &cmp["rewritten"]), (Some(1), &json!([{"table": "public.events", "before_rows": 5, "rows": 5}]), &Value::Null) };
+}

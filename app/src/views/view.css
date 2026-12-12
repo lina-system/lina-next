@@ -1,0 +1,53 @@
+/* Views an agent makes (lina#25): one column of parts on the app's tokens, the same in light and dark. */
+.view { display: grid; gap: var(--gap); }
+.view-title { margin: 0; font-size: var(--text-title, 22px); font-weight: 700; }
+.view-part { display: grid; gap: 8px; min-width: 0; }
+.view-state { margin: 0; color: var(--label-2); font-size: var(--text-small); }
+.view-part .write-error { margin: 0; }
+.view-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.view-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; min-width: 32px; padding: 0 12px; border: var(--line) solid var(--separator); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); font-variant-numeric: tabular-nums; }
+.view-chip:hover:not(:disabled) { background: var(--fill); }
+.view-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-fill); color: var(--on-accent); }
+.view-chip.is-pending { border-style: dashed; border-color: var(--accent); }
+.view-chip[aria-busy="true"] { opacity: 0.6; }
+.view-chip:disabled { color: var(--label-3); }
+.view-chip .count { color: inherit; opacity: 0.7; }
+.view-input { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.view-field { display: grid; gap: 4px; flex: 1 1 160px; min-width: 0; color: var(--label-2); font-size: var(--text-small); }
+.view-field :is(input:not([type="checkbox"]), select, textarea) { box-sizing: border-box; width: 100%; min-height: 32px; padding: 0 10px; border: var(--line) solid var(--separator); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); font: inherit; font-size: var(--text-body); }
+.view-field input[type="checkbox"] { width: 20px; height: 20px; }
+.view-button { flex: none; min-height: 32px; padding: 0 14px; border-radius: var(--r-ctl); background: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
+.view-button:disabled { background: var(--fill); color: var(--label-3); }
+.view-memo { display: grid; gap: 8px; }
+.view-subject { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.view-table td svg { width: 16px; height: 16px; color: var(--accent); }
+.view-table td, .view-table th { text-align: left; }
+.view-status { margin: 0; font-variant-numeric: tabular-nums; }
+.view-originals > summary { color: var(--accent); font-size: var(--text-small); cursor: pointer; }
+.view-originals .rows { margin-top: 6px; }
+.view-list .desk-name { font-weight: 500; }
+/* Phone: every control a full touch target. */
+.stack .view-chip, .stack .view-button, .stack .view-field :is(input:not([type="checkbox"]), select) { min-height: var(--hit); }
+.stack .view-input { flex-direction: column; align-items: stretch; }
+.stack .view-field { flex-basis: auto; }
+.view-tabs { display: inline-flex; align-self: start; padding: 2px; border-radius: var(--r-ctl); background: var(--fill); }
+.view-tab { min-height: 28px; min-width: 44px; padding: 0 12px; border-radius: var(--r-ctl); color: var(--label); font-variant-numeric: tabular-nums; }
+.view-tab[aria-selected="true"] { background: var(--bg); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); font-weight: 600; }
+.view-tab:disabled { color: var(--label-3); }
+.view-chip svg { width: 14px; height: 14px; }
+.view-table table { width: 100%; }
+.stack .view-tab { min-height: calc(var(--hit) - 4px); }
+.stack .view-tabs { align-self: stretch; }
+.stack .view-tab { flex: 1; }
+.view-card { display: flex; align-items: center; gap: 10px; min-height: var(--row); padding: 8px 12px; }
+.view-card-mark { flex: none; width: 18px; height: 18px; border: 1.5px solid var(--accent); border-radius: var(--r-ctl); background: linear-gradient(var(--accent), var(--accent)) center / 8px 1.5px no-repeat; }
+.view-card-text { display: flex; flex-direction: column; min-width: 0; }
+.view-card .title { min-width: 0; color: var(--label); font-weight: 600; }
+.view-sharing { margin: 0 0 16px; }
+.view-sharing > summary { cursor: pointer; color: var(--accent); min-height: var(--row); display: flex; align-items: center; }
+.view-share-file { display: flex; align-items: center; gap: 10px; min-height: var(--row); flex: 1; min-width: 0; }
+.view-share-file input { flex: none; width: 18px; height: 18px; }
+.view-share-file .title { flex: 1; min-width: 0; }
+.view-share-file .sub { flex: none; }
+.view-share-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.view-button.is-quiet { background: transparent; color: var(--accent); border: 1px solid var(--separator); }

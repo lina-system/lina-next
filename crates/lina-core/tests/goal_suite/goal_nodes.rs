@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::common::*;
-use lina_core::goals::{FailingTool, Failure, FailureKind};
+use lina_core::nodes::{FailingTool, Failure, FailureKind};
 
 const NO_MACHINE: &str = "   run 1: queued; no machine can take it";
 const QUEUED: &str = "   run 1: queued";
@@ -76,7 +76,7 @@ async fn a_goal_digest_names_a_failing_tool_a_planned_task_needs() {
     let (goal, _, _) = one_task(&s).await;
     shared(&s, async |tx| {
         let machine =
-            goals::machine_invite(tx, "box", &alpha(), "box-code", Duration::from_secs(600))
+            nodes::machine_invite(tx, "box", &alpha(), "box-code", Duration::from_secs(600))
                 .await?
                 .unwrap();
         let f = |tool: &str, kind: FailureKind, tail: &str| FailingTool {
@@ -91,7 +91,7 @@ async fn a_goal_digest_names_a_failing_tool_a_planned_task_needs() {
             f("claude", FailureKind::NoToken, ""),
             f("codex", FailureKind::Version, ""),
         ];
-        goals::machine_tools(tx, machine, &list).await
+        nodes::machine_tools(tx, machine, &list).await
     })
     .await;
     let replies = vec![
@@ -130,7 +130,7 @@ async fn a_plan_and_a_re_route_name_only_a_tool_a_joined_machine_offers_as_prove
         failure,
     }];
     shared(&s, async |tx| {
-        goals::machine_tools(tx, machine, &failing).await
+        nodes::machine_tools(tx, machine, &failing).await
     })
     .await;
     let (goal, _, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;

@@ -136,6 +136,15 @@ async fn migrate_as_alpha_1(c: &Client) {
     migrate_below(c, "0204").await;
 }
 
+/// A store as the `lina-core migrate` of a release left it: the migrations below `next`, and no rows.
+pub(crate) async fn store_below(next: &str) -> (support::Unmigrated, Client) {
+    let store = support::unmigrated();
+    let c = connect_pg(&store.owner_dsn("lina")).await;
+    batch! { c, ALPHA_1_FIRST_START };
+    migrate_below(&c, next).await;
+    (store, c)
+}
+
 pub(crate) async fn alpha_1_store() -> (support::Unmigrated, Client) {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
@@ -362,6 +371,35 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     let schemas: Vec<String> = rows! { c, "SELECT DISTINCT n.nspname::text FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1" };
     eq! { schemas, ["goals", "memory", "permissions", "public", "talk", "world"] };
+}
+
+/// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
+/// the scheduler and the node registry are the shared core platform, not a domain.
+const PLATFORM_TABLES: [&str; 9] = [
+    "events",
+    "fires",
+    "model_calls",
+    "node_asks",
+    "nodes",
+    "push_subscriptions",
+    "pushes",
+    "routines",
+    "settings",
+];
+
+#[tokio::test]
+async fn a_store_migrated_from_empty_keeps_the_shared_platform_tables_in_public() {
+    let store = support::unmigrated();
+    let c = connect_pg(&store.owner_dsn("lina")).await;
+    store.migrate("lina");
+    let names: Vec<String> = PLATFORM_TABLES.iter().map(|t| (*t).to_owned()).collect();
+    let placed: Vec<String> = rows! { c, "SELECT n.nspname || '.' || c.relname FROM pg_class AS c
+    JOIN pg_namespace AS n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND c.relname = ANY ($1) ORDER BY c.relname", names };
+    let expected: Vec<String> = PLATFORM_TABLES
+        .iter()
+        .map(|t| format!("public.{t}"))
+        .collect();
+    eq! { placed, expected };
 }
 
 #[tokio::test]

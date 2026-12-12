@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{StatusCode, Uri, header};
-use axum::response::IntoResponse;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -23,7 +23,7 @@ use super::large_files::{
 use super::node::TICK;
 use super::{App, AppState, JsonRes, Refusal, Res, query};
 use crate::artifacts::{self, Unread};
-use crate::forge::{self, Author, Change, Forge as _, ForgeError, Git, Listed, ListedKind};
+use crate::forge::{self, Author, Forge as _, ForgeError, Git, Listed, ListedKind};
 use crate::goals::{self, GoalFolder, RunId};
 use crate::large_files::{Bucket, For, Pointer};
 use crate::memory::pages;
@@ -96,7 +96,7 @@ fn forge_error(context: &str, message: &str, error: &dyn Display) -> Refusal {
     Refusal::new(StatusCode::BAD_GATEWAY, "forge_error", message)
 }
 
-fn refused(error: ForgeError) -> Refusal {
+pub(super) fn refused(error: ForgeError) -> Refusal {
     match error {
         ForgeError::Missing => {
             Refusal::not_found("unknown_file", "the repository has no such file or version")
@@ -114,7 +114,7 @@ fn refused(error: ForgeError) -> Refusal {
     }
 }
 
-fn forge(app: &App) -> Result<&Git, Refusal> {
+pub(super) fn forge(app: &App) -> Result<&Git, Refusal> {
     app.services.forge.as_deref().ok_or_else(|| {
         forge_error(
             "the Desk's forge",
@@ -142,7 +142,7 @@ fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
         .ok_or_else(|| Refusal::bad_request("invalid_commit", "a commit is 40 or 64 hex digits"))
 }
 
-async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
+pub(super) async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
     app.shared(async |tx| goals::area_repos(tx).await).await
 }
 
@@ -288,24 +288,81 @@ async fn tree(State(app): AppState) -> JsonRes {
     Ok(Json(body))
 }
 
-async fn write_commit(
+/// A file version as an ETag: its git blob id, quoted.
+fn etag(version: &str) -> HeaderValue {
+    HeaderValue::from_str(&format!("\"{version}\"")).expect("a blob id is hex")
+}
+
+/// The version a writer read: `If-Match: "<version>"` to replace a file, `If-None-Match: *` to make one. A write
+/// names one or the other, so it never replaces a file its writer did not read (ARCHITECTURE.md, concurrency).
+fn precondition(headers: &HeaderMap) -> Result<Option<String>, Refusal> {
+    if let Some(held) = headers.get(header::IF_MATCH) {
+        let held = held.to_str().unwrap_or_default().trim();
+        let version = held
+            .strip_prefix('"')
+            .and_then(|h| h.strip_suffix('"'))
+            .filter(|v| {
+                matches!(v.len(), 40 | 64)
+                    && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+        return version.map(|v| Some(v.to_owned())).ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_precondition",
+                "If-Match must be one ETag the file was read with",
+            )
+        });
+    }
+    match headers
+        .get(header::IF_NONE_MATCH)
+        .map(HeaderValue::as_bytes)
+    {
+        Some(b"*") => Ok(None),
+        _ => Err(Refusal::new(
+            StatusCode::PRECONDITION_REQUIRED,
+            "precondition_required",
+            "send the file's ETag as If-Match, or If-None-Match: * to make a new file",
+        )),
+    }
+}
+
+async fn write_version(
     forge: &Git,
-    repo: &str,
-    path: String,
+    (repo, path): (&str, String),
     bytes: Vec<u8>,
+    was: Option<String>,
     device: &Device,
     message: &str,
-) -> JsonRes {
-    let commit = forge
-        .commit(
+) -> Res {
+    match forge
+        .replace(
             repo,
-            Change::Write(&[(path, bytes)]),
+            &path,
+            bytes,
+            was.as_deref(),
             &device.author(),
             message,
         )
         .await
-        .map_err(refused)?;
-    Ok(Json(json!({"commit": commit})))
+    {
+        Ok((commit, version)) => Ok((
+            [(header::ETAG, etag(&version))],
+            Json(json!({"commit": commit})),
+        )
+            .into_response()),
+        Err(ForgeError::Stale(now)) => {
+            let refusal = Refusal::new(
+                StatusCode::PRECONDITION_FAILED,
+                "stale",
+                "the file changed since it was read; read it again and keep your text",
+            );
+            let mut answer = refusal.into_response();
+            if let Some(now) = now {
+                answer.headers_mut().insert(header::ETAG, etag(&now));
+            }
+            Ok(answer)
+        }
+        Err(error) => Err(refused(error)),
+    }
 }
 
 async fn file(State(app): AppState, uri: Uri) -> Res {
@@ -313,30 +370,46 @@ async fn file(State(app): AppState, uri: Uri) -> Res {
         .map(|c| hex_commit(Some(c)))
         .transpose()?;
     let (forge, repo, path) = forge_target(&app, &uri).await?;
-    let bytes = forge
-        .read(&repo, commit.as_deref(), &path)
+    let (bytes, version) = forge
+        .read_version(&repo, commit.as_deref(), &path)
         .await
         .map_err(refused)?;
-    if let Some(pointer) = Pointer::parse(&bytes) {
-        return large_answer(&app, bucket(&repo), &pointer.sha256, pointer.size);
-    }
-    Ok(([(header::CONTENT_TYPE, media_type(&path))], bytes).into_response())
+    let mut answer: Response = match Pointer::parse(&bytes) {
+        Some(pointer) => large_answer(&app, bucket(&repo), &pointer.sha256, pointer.size)?,
+        None => ([(header::CONTENT_TYPE, media_type(&path))], bytes).into_response(),
+    };
+    answer.headers_mut().insert(header::ETAG, etag(&version));
+    Ok(answer)
 }
 
-async fn save(State(app): AppState, device: Device, uri: Uri, FileBody(body): FileBody) -> JsonRes {
+async fn save(
+    State(app): AppState,
+    device: Device,
+    uri: Uri,
+    headers: HeaderMap,
+    FileBody(body): FileBody,
+) -> Res {
     let path = file_path(query(&uri, "path"))?;
+    let was = precondition(&headers)?;
     if Pointer::parse(&body).is_some() {
         return Err(pointer_as_file());
     }
     let forge = forge(&app)?;
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
     let message = format!("Save {path}");
-    write_commit(forge, &repo, path, body.to_vec(), &device, &message).await
+    write_version(forge, (&repo, path), body.to_vec(), was, &device, &message).await
 }
 
-async fn save_large(State(app): AppState, device: Device, uri: Uri, Json(ask): Json<Ask>) -> Res {
+async fn save_large(
+    State(app): AppState,
+    device: Device,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(ask): Json<Ask>,
+) -> Res {
     store(&app)?;
     let path = file_path(query(&uri, "path"))?;
+    let was = precondition(&headers)?;
     let large_files = store_for(&app, ask.size)?;
     let forge = forge(&app)?;
     let repo = desk_repo(&app, query(&uri, "repo")).await?;
@@ -350,9 +423,15 @@ async fn save_large(State(app): AppState, device: Device, uri: Uri, Json(ask): J
         size: ask.size,
     };
     let message = format!("Save {path}");
-    write_commit(forge, &repo, path, pointer.bytes(), &device, &message)
-        .await
-        .map(IntoResponse::into_response)
+    write_version(
+        forge,
+        (&repo, path),
+        pointer.bytes(),
+        was,
+        &device,
+        &message,
+    )
+    .await
 }
 
 async fn history(State(app): AppState, uri: Uri) -> JsonRes {
@@ -388,12 +467,13 @@ struct Restore {
     commit: String,
 }
 
-async fn restore(State(app): AppState, device: Device, body: Bytes) -> JsonRes {
+async fn restore(State(app): AppState, device: Device, headers: HeaderMap, body: Bytes) -> Res {
     let Json(restore) = Json::<Restore>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request("invalid_body", "the body must be {repo, path, commit}")
     })?;
     let path = file_path(Some(restore.path))?;
     let commit = hex_commit(Some(restore.commit))?;
+    let was = precondition(&headers)?;
     let forge = forge(&app)?;
     let repo = desk_repo(&app, Some(restore.repo)).await?;
     let bytes = forge
@@ -401,7 +481,7 @@ async fn restore(State(app): AppState, device: Device, body: Bytes) -> JsonRes {
         .await
         .map_err(refused)?;
     let message = format!("Restore {path} to {}", &commit[..12]);
-    write_commit(forge, &repo, path, bytes, &device, &message).await
+    write_version(forge, (&repo, path), bytes, was, &device, &message).await
 }
 
 fn once_each(ids: impl Iterator<Item = Uuid>) -> Vec<Uuid> {

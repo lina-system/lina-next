@@ -37,6 +37,7 @@ use lina_core::goals::{
     self, Check, End, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, StartedBy, TaskId,
     TaskKind, TodoId,
 };
+use lina_core::nodes;
 use lina_core::store::{AgentId, Store};
 use magpie::{Magpie, Reply};
 use reqwest::{Method, RequestBuilder, header::HeaderMap};
@@ -364,15 +365,15 @@ async fn ask(
 }
 #[allow(dead_code)]
 fn facts_with(
-    os: goals::Os,
+    os: nodes::Os,
     gpus: &[(u32, u64)],
     slots: u32,
     gpu_slots: u32,
     steady: bool,
     fast_link: bool,
-) -> goals::Facts {
-    let gpus = mapv(gpus, |&(index, memory)| goals::Gpu { index, memory });
-    seq! { goals::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new() } }
+) -> nodes::Facts {
+    let gpus = mapv(gpus, |&(index, memory)| nodes::Gpu { index, memory });
+    seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new() } }
 }
 #[allow(dead_code)]
 async fn join_machine(
@@ -381,10 +382,10 @@ async fn join_machine(
     code: &str,
     token: &str,
     tools: &[&str],
-    facts: goals::Facts,
-) -> goals::MachineId {
+    facts: nodes::Facts,
+) -> nodes::MachineId {
     let tools = mapv(tools, |t| (*t).to_owned());
-    sh! { s, |tx| let m = goals::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?.unwrap(); goals::machine_join(tx, code, token).await?.unwrap(); goals::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
+    sh! { s, |tx| let m = nodes::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?.unwrap(); nodes::machine_join(tx, code, token).await?.unwrap(); nodes::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
 }
 #[allow(dead_code)]
 async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> goals::RunId {
@@ -393,7 +394,7 @@ async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> goals::Run
 #[allow(dead_code)]
 async fn claim_run(
     s: &Store,
-    m: goals::MachineId,
+    m: nodes::MachineId,
     tools: &[&str],
     gpus: &[u32],
     lease: Duration,
@@ -551,7 +552,7 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
     goal_missing_the_counts_fails(&read(None, None).await);
     let ts = ["Book the train", "Book the hotel", "Pack the bag"];
     let tasks = plan_t(&store, goal, &ts).await;
-    let m = sh! { &store, |tx| Ok(goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
+    let m = sh! { &store, |tx| Ok(nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
     let q = queue_run(&store, tasks[0], None).await;
     let c = claim_run(&store, m, &["codex"], &[], lease).await.unwrap();
     seq! {

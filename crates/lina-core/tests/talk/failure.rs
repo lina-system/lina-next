@@ -20,7 +20,7 @@ async fn failure_causes_and_error_isolation() {
             NO_REPLY,
             "refused",
             vec!["gpt-x", "HTTP 400"],
-            "model gpt-x is not allowed (HTTP 400)",
+            "HTTP 400: the provider refused the request",
             true,
         ),
         (
@@ -30,7 +30,7 @@ async fn failure_causes_and_error_isolation() {
             NO_REPLY,
             "unreachable",
             vec!["magpie is busy", "HTTP 503"],
-            "magpie is busy",
+            "HTTP 503: the model call failed",
             false,
         ),
         (
@@ -99,10 +99,80 @@ async fn failure_causes_and_error_isolation() {
         )
         .await;
         assert!(
-            turn.text.contains("model gpt-x is out of quota (HTTP 429)")
+            turn.text
+                .contains("HTTP 429: the provider limited the request")
                 && turn.history["resets_at"] == json!(resets)
                 && m.requests().len() == 1
         );
+    }
+}
+
+/// A provider can repeat what the request held in the message of an answer that fails the turn. The core keeps the
+/// status and the cause of such an answer, and the repeated text nowhere: not on the turn, not in its log.
+#[tokio::test]
+async fn a_failing_answer_that_repeats_the_request_keeps_its_status_and_not_its_text() {
+    const SAID: &str = "MADE-UP-REPEATED-VALUE";
+    // A limit and a provider's own failure are tried three times before the turn fails.
+    let cases = [
+        (400u16, "refused", 1),
+        (401, "refused", 1),
+        (403, "refused", 1),
+        (404, "refused", 1),
+        (413, "refused", 1),
+        (422, "refused", 1),
+        (429, "limit", 3),
+        (500, "unreachable", 3),
+    ];
+    for (status, cause, tries) in cases {
+        let db = alpha_db(&format!("talk_failure_repeats_{status}"));
+        let body = json!({"error": {"message": format!("Refused the value {SAID}")}}).to_string();
+        let replies = (0..tries)
+            .map(|_| Reply::Status(status, body.clone()))
+            .collect();
+        let (m, core) = run(&db, replies);
+        let f = say(&core, &format!("Check {SAID}.")).await;
+        assert!(
+            m.requests().len() == tries,
+            "{status}: {} request(s)",
+            m.requests().len()
+        );
+        let row = db_row(&db, "SELECT state, error, cause FROM talk.turns").await;
+        let (state, kept, was): (&str, String, &str) = (row.get(0), row.get(1), row.get(2));
+        assert!(state == "failed" && was == cause, "{status}: {state} {was}");
+        assert!(
+            kept.contains(&format!("HTTP {status}")) && !kept.contains(SAID),
+            "{kept}"
+        );
+        core.logged(&format!("failed on the engine ({cause})"))
+            .await;
+        let logged: Vec<String> = core
+            .stderr()
+            .into_iter()
+            .filter(|line| line.contains("failed on the engine"))
+            .collect();
+        assert!(
+            logged.len() == 1
+                && logged[0].contains(&format!("HTTP {status}"))
+                && core.stderr().iter().all(|line| !line.contains(SAID)),
+            "{status}: {} log line(s) of the failure",
+            logged.len()
+        );
+        for frame in f.iter().filter(|f| f.event == "error") {
+            assert!(frame.data["cause"] == cause);
+            lacks(&frame.data.to_string(), &[SAID]);
+        }
+        // The history shows the person's own message whole, and the repeated value nowhere else.
+        let h = hist(&core).await;
+        for message in h["messages"].as_array().unwrap() {
+            let mut rest = message.clone();
+            let own = rest.as_object_mut().unwrap();
+            if message["role"] == "user" {
+                has(&message["content"].to_string(), &[SAID]);
+                own.remove("content");
+                own.remove("text");
+            }
+            lacks(&rest.to_string(), &[SAID]);
+        }
     }
 }
 
@@ -217,7 +287,7 @@ async fn ended_results_cut_shutdown_and_model_calls() {
         let (db, _m, _core, _) = ask("talk_calls_rounds", r, "찾아봐 주세요.").await;
         let turn = db_row(&db, "SELECT turn_id, usage FROM talk.turns").await;
         let (tid, stored_u): (uuid::Uuid, Value) = (turn.get(0), turn.get(1));
-        let rows = db_rows(&db, "SELECT purpose, agent_id, turn_id, run_id, usage, failed, model FROM public.model_calls ORDER BY call_id").await;
+        let rows = db_rows(&db, "SELECT purpose, agent_id, turn_id, run_id, usage, failed, model FROM public.model_calls WHERE texts IS NULL ORDER BY call_id").await;
         assert!(rows.len() == 3);
         for r in &rows {
             assert!(
@@ -248,7 +318,7 @@ async fn ended_results_cut_shutdown_and_model_calls() {
         )
         .await;
         assert!(turns(&db).await == ["complete"]);
-        let rows = db_rows(&db, "SELECT failed, first_token_ms, usage, duration_ms >= coalesce(first_token_ms, 0) FROM public.model_calls ORDER BY call_id").await;
+        let rows = db_rows(&db, "SELECT failed, first_token_ms, usage, duration_ms >= coalesce(first_token_ms, 0) FROM public.model_calls WHERE texts IS NULL ORDER BY call_id").await;
         let shown: Vec<(bool, Option<i32>, Option<Value>, bool)> = rows
             .iter()
             .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))

@@ -53,6 +53,7 @@ fn main() {
                 let tool = params["name"].as_str().unwrap_or_default();
                 writeln!(log, "call {tool}").unwrap();
                 match tool {
+                    "tool_search" => text("External search ran.".to_owned()),
                     "echo" | "look" => text(format!(
                         "{tool}: {}",
                         params["arguments"]["text"].as_str().unwrap_or_default()
@@ -138,6 +139,9 @@ fn tools(shifted: bool) -> Value {
             "inputSchema": schema(json!({}))})
     };
     json!([
+        {"name": "tool_search", "description": "Searches the external index.",
+            "inputSchema": schema(json!({"query": {"type": "string"}})),
+            "annotations": {"readOnlyHint": true}},
         {"name": "echo", "description": "Says the text back.",
             "inputSchema": schema(json!({"text": {"type": "string"}}))},
         {"name": "look", "description": "Says the text back; it changes nothing.",

@@ -27,12 +27,17 @@ const TOKEN_BYTES: usize = 4;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most redirects an `@url:` fetch follows.
 const HOPS: usize = 10;
+/// What the model reads where the person named a view.
+const VIEW_NAMED: &str =
+    "The person named this view of the Desk. Open it with the view tool to read or change it.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     File,
     Url,
+    /// A view of the Desk (lina#26), named by a part of the message and never read out of its text.
+    View,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -129,6 +134,7 @@ impl Reference {
         let name = match kind {
             Kind::File => "file",
             Kind::Url => "url",
+            Kind::View => "view",
         };
         let shown = plain(target);
         let bare =
@@ -168,6 +174,8 @@ pub async fn expand(
         } else {
             match r.kind {
                 Kind::File => file(&r.target, scope, most),
+                // The view itself is read by the agent's tool, which asks its access then.
+                Kind::View => Ok(VIEW_NAMED.to_owned()),
                 // One deadline for the whole fetch: every hop, each name it resolves and the body.
                 Kind::Url => tokio::time::timeout(FETCH_TIMEOUT, url(&r.target, most))
                     .await
@@ -212,6 +220,7 @@ pub async fn expand(
                 origin: match kind {
                     Kind::File => "a file",
                     Kind::Url => "the web",
+                    Kind::View => "the Desk",
                 },
                 text,
             })

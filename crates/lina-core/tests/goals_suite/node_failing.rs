@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use lina_core::goals::{self, Ask, Asked, FailingTool, Failure, FailureKind, Os};
+use lina_core::nodes::{self, Ask, Asked, FailingTool, Failure, FailureKind, Os};
 use lina_core::store::AgentId;
 use serde_json::{Value, json};
 
@@ -11,13 +11,13 @@ async fn a_failing_tool_keeps_its_since_leaves_when_no_longer_named_and_opens_no
     let db = support::database("machine_failing");
     set_agents(&db, &["alpha"]);
     let s = store(&db, 1).await;
-    let m = sh! { &s, |tx| Ok(goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code", Duration::from_secs(60)).await?.unwrap()) };
+    let m = sh! { &s, |tx| Ok(nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "code", Duration::from_secs(60)).await?.unwrap()) };
     let f = facts(Os::Linux, Vec::new(), 0, 1, 1);
     let poll = async |failing: &[FailingTool]| -> Value {
         sh! { &s, |tx| {
-            goals::machine_seen(tx, m, &[], &f).await?;
-            goals::machine_tools(tx, m, failing).await?;
-            Ok(serde_json::to_value(&goals::machines(tx).await?[0]).unwrap()["tools"].clone())
+            nodes::machine_seen(tx, m, &[], &f).await?;
+            nodes::machine_tools(tx, m, failing).await?;
+            Ok(serde_json::to_value(&nodes::machines(tx).await?[0]).unwrap()["tools"].clone())
         } }
     };
     let claude = |kind, exit_code| FailingTool {
@@ -34,7 +34,7 @@ async fn a_failing_tool_keeps_its_since_leaves_when_no_longer_named_and_opens_no
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let second = poll(&[claude(FailureKind::Version, None)]).await;
     eq! { second[0]["failure"], json!({"kind": "version", "exitCode": null, "tail": "not signed in", "since": since}) };
-    eq! { sh! { &s, |tx| goals::machine_ask(tx, "box", Ask::SignIn { tool: "claude" }).await }, Asked::Started };
+    eq! { sh! { &s, |tx| nodes::machine_ask(tx, "box", Ask::SignIn { tool: "claude" }).await }, Asked::Started };
     let n: i64 = q1! { &s, "SELECT count(*) FROM goals.todos" };
     eq! { (poll(&[]).await, n), (json!([]), 0) };
 }

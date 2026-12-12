@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use lina_core::goals::{self, Noted, RunId};
+use lina_core::nodes;
 use lina_core::store::{AgentId, Store};
 use uuid::Uuid;
 
@@ -17,8 +18,8 @@ async fn running(db_name: &str, tool: &str) -> (Database, Store, RunId) {
     let task = plan(&s, goal, &[new_task("ship", &[])]).await[0];
     let run = queue(&s, task, None).await.unwrap();
     let claimed = sc! { &s, "alpha", |tx| {
-        goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", LEASE).await?;
-        let m = goals::machine_join(tx, "box", "synthetic-token-box").await?.unwrap();
+        nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "box", LEASE).await?;
+        let m = nodes::machine_join(tx, "box", "synthetic-token-box").await?.unwrap();
         Ok(goals::run_claim(tx, m, &[tool.to_owned()], &[], LEASE).await?.unwrap())
     } };
     eq! { claimed.run, run };

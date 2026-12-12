@@ -15,6 +15,9 @@ const APPEND: &str = "INSERT INTO public.events (source, kind, id) VALUES ('talk
 const IDLE: Duration = Duration::from_secs(3);
 /// The contract sends a batch at most this often, so changes close together go in one batch.
 const GAP: Duration = Duration::from_millis(300);
+/// A client further behind than this many events reloads a snapshot (`resync`) instead of replaying them all
+/// (ARCHITECTURE.md, concurrency and failure recovery).
+const BACKLOG: i64 = 500;
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -64,7 +67,9 @@ pub async fn stream(mut socket: WebSocket, store: &Store, since: Option<String>)
 async fn first(socket: &mut WebSocket, store: &Store, since: Option<String>) -> Option<i64> {
     let last = ok(store.last_event().await)?;
     let msg = match since.map(|s| s.parse::<i64>()) {
-        Some(Ok(s)) if (0..=last).contains(&s) => return send_after(socket, store, s).await,
+        Some(Ok(s)) if (0..=last).contains(&s) && last - s <= BACKLOG => {
+            return send_after(socket, store, s).await;
+        }
         None => ChangeMessage::Batch {
             cursor: last.to_string(),
             events: &[],

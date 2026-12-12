@@ -215,31 +215,83 @@ async fn a_reference_follows_no_private_redirect_and_is_quoted() {
     }
 }
 
-/// A reference's fetch has one deadline across its redirects: slow hops do not each get their own (lina#575).
+/// A reference's fetch has one deadline across its redirects: slow hops do not each get their own (lina#575). The
+/// server times each hop, so starting the core and closing the turn, which take as long as the machine is busy, are
+/// not timed: the fetch is, from its first request to the hop the deadline cuts.
 #[tokio::test]
 async fn a_reference_whose_redirects_are_slow_stops_at_one_deadline() {
+    use std::time::{Duration, Instant};
+    /// When a hop's request came, and when it ended: answered, or dropped because the fetch let go of it.
+    #[derive(Clone, Copy, Debug)]
+    struct Hop {
+        start: Instant,
+        end: Option<(Instant, bool)>,
+    }
+    struct Ends(Arc<std::sync::Mutex<Vec<Hop>>>, usize, bool);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            self.0.lock().unwrap()[self.1].end = Some((Instant::now(), self.2));
+        }
+    }
+    let hops = Arc::new(std::sync::Mutex::new(Vec::<Hop>::new()));
+    let seen = hops.clone();
     let addr = serve(axum::Router::new().route(
         "/slow/{n}",
-        axum::routing::get(
-            |axum::extract::Path(n): axum::extract::Path<u32>| async move {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        axum::routing::get(move |axum::extract::Path(n): axum::extract::Path<u32>| {
+            let seen = seen.clone();
+            async move {
+                let at = {
+                    let mut h = seen.lock().unwrap();
+                    h.push(Hop {
+                        start: Instant::now(),
+                        end: None,
+                    });
+                    h.len() - 1
+                };
+                let mut ends = Ends(seen, at, false);
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                ends.2 = true;
                 axum::response::Redirect::temporary(&format!("/slow/{}", n + 1))
-            },
-        ),
+            }
+        }),
     ))
     .await;
-    let started = std::time::Instant::now();
-    let (_db, m, _core, f) = ask(
-        "references_slow",
-        rs! { says("It did not load.") },
-        &format!("Read @url:http://{addr}/slow/0"),
-    )
-    .await;
+    let (_db, m, core) = start_alpha("references_slow", rs! { says("It did not load.") });
+    let sent = Instant::now();
+    let f = say(&core, &format!("Read @url:http://{addr}/slow/0")).await;
+    let closed = Instant::now();
     assert!(events(&f) == TURN_EVENTS);
+    let hops = hops.lock().unwrap().clone();
+    let first = hops[0].start;
+    let shown = format!(
+        "sent to first request {:?}, turn closed {:?} after sending, hops {:?}",
+        first - sent,
+        closed - sent,
+        hops.iter()
+            .map(|h| (
+                h.start - first,
+                h.end.map(|(t, answered)| (t - first, answered))
+            ))
+            .collect::<Vec<_>>()
+    );
+    // Each hop takes 3 seconds, so under one 20-second deadline at most 7 start, where a deadline for each hop would let
+    // all 11 that the redirect limit allows start. The deadline lets go of the hop it falls in, and only that one.
+    let (last, answered) = hops.split_last().unwrap();
+    assert!(hops.len() <= 7, "{shown}");
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(28),
-        "{:?}",
-        started.elapsed()
+        answered.iter().all(|h| matches!(h.end, Some((_, true)))),
+        "{shown}"
+    );
+    let Some((cut, false)) = last.end else {
+        panic!("the deadline let go of no hop: {shown}")
+    };
+    // The fetch starts after the message is sent, so its deadline cuts 20 seconds or more after that. Counted from the
+    // first request it cuts before 21 seconds, when an 8th hop would start, and after 17: a first request that went
+    // out more than one hop after the deadline started fails.
+    assert!(cut - sent >= Duration::from_secs(20), "{shown}");
+    assert!(
+        (Duration::from_secs(17)..Duration::from_secs(21)).contains(&(cut - first)),
+        "{shown}"
     );
     let text = text_of(
         m.requests()[0].body["messages"]

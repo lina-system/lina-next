@@ -9,13 +9,15 @@ use reqwest::{Client, Response, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Completion, Embed, MAX_TEXT, Message, ModelError, Purpose, Request, WIDTH, stream};
+use super::{
+    Completion, Embed, EmbedFor, MAX_TEXT, Message, ModelError, Purpose, Request, WIDTH, stream,
+};
 use crate::store::{Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
 
 const RECORD: &str = "INSERT INTO public.model_calls
-        (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+        (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed, texts)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
@@ -60,6 +62,8 @@ pub(crate) struct Course {
     pub(crate) first_token: Option<Duration>,
     pub(crate) usage: Option<Value>,
     pub(crate) failed: bool,
+    /// How many texts an embedding request sent; a chat call sends none.
+    pub(crate) texts: Option<i32>,
 }
 
 fn millis(duration: Duration) -> i32 {
@@ -169,14 +173,31 @@ impl Magpie {
             authorization: self.authorization.clone(),
             model: self.embedding_model.clone(),
             stopped: Arc::clone(&self.embed_stopped),
+            store: self.store.clone(),
         }
     }
 
-    /// Probes the embedding model at startup; stops the refiner only on unknown model or narrow vectors.
-    pub async fn probe_embedding(&self) {
+    /// Probes the embedding model at startup; stops the refiner only on unknown model or narrow vectors. The request
+    /// leaves its row in `store`, a failed one or one with no answer in time too.
+    pub async fn probe_embedding(&self, store: &Store) {
         let embedding = self.embedding();
         let texts = [PROBE_TEXT.to_owned()];
-        match tokio::time::timeout(READ_TIMEOUT, embedding.fetch(&texts)).await {
+        let (started, began) = (SystemTime::now(), Instant::now());
+        let answer = tokio::time::timeout(READ_TIMEOUT, embedding.fetch(&texts)).await;
+        let (usage, failed) = match &answer {
+            Ok((answered, usage)) => (usage.clone(), answered.is_err()),
+            Err(_) => (None, true),
+        };
+        let course = Course {
+            started,
+            duration: began.elapsed(),
+            first_token: None,
+            usage,
+            failed,
+            texts: Some(1),
+        };
+        write(store, Purpose::Probe, &self.embedding_model, &course).await;
+        match answer.map(|(answered, _)| answered) {
             Ok(Ok(vectors)) => {
                 if let Some(width) = vectors.iter().map(Vec::len).find(|width| *width < WIDTH) {
                     embedding.stop();
@@ -226,6 +247,7 @@ impl Magpie {
                         first_token: None,
                         usage: None,
                         failed: true,
+                        texts: None,
                     },
                 )
                 .await;
@@ -235,23 +257,8 @@ impl Magpie {
     }
 
     async fn record(&self, request: &Request<'_>, course: Course) {
-        let Some(store) = &self.store else { return };
-        let written = match request.purpose.agent() {
-            Some(agent) => {
-                store
-                    .scoped(agent, async |tx| {
-                        record(tx, request.purpose, request.model, &course).await
-                    })
-                    .await
-            }
-            None => {
-                store
-                    .shared(async |tx| record(tx, request.purpose, request.model, &course).await)
-                    .await
-            }
-        };
-        if let Err(error) = written {
-            eprintln!("lina-core: a model call's row is not written: {error}");
+        if let Some(store) = &self.store {
+            write(store, request.purpose, request.model, &course).await;
         }
     }
 
@@ -350,9 +357,29 @@ impl Magpie {
             first_token: first.map(|at| at.duration_since(sent.began)),
             usage: result.as_ref().ok().and_then(|done| done.usage.clone()),
             failed: result.is_err(),
+            texts: None,
         };
         self.record(&request, course).await;
         result
+    }
+}
+
+/// Writes the row of one call this client made, in the agent's scope or, for a call of no agent, the shared one.
+async fn write(store: &Store, purpose: Purpose<'_>, model: &str, course: &Course) {
+    let written = match purpose.agent() {
+        Some(agent) => {
+            store
+                .scoped(agent, async |tx| record(tx, purpose, model, course).await)
+                .await
+        }
+        None => {
+            store
+                .shared(async |tx| record(tx, purpose, model, course).await)
+                .await
+        }
+    };
+    if let Err(error) = written {
+        eprintln!("lina-core: a model call's row is not written: {error}");
     }
 }
 
@@ -376,6 +403,7 @@ pub(crate) async fn record(
                 &millis(course.duration),
                 &course.first_token.map(millis),
                 &course.failed,
+                &course.texts,
             ],
         )
         .await?;
@@ -390,6 +418,8 @@ pub struct Embedding {
     authorization: HeaderValue,
     model: String,
     stopped: Arc<AtomicBool>,
+    /// Where each request's row goes; none for a client that records nothing.
+    store: Option<Store>,
 }
 
 impl Embedding {
@@ -400,7 +430,53 @@ impl Embedding {
         self.stopped.store(true, Ordering::Relaxed);
     }
 
-    async fn fetch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
+    /// Sends one request and writes its row.
+    async fn sent(
+        &self,
+        texts: &[String],
+        purpose: &EmbedFor,
+    ) -> Result<Vec<Vec<f32>>, ModelError> {
+        let (started, began) = (SystemTime::now(), Instant::now());
+        let (answered, usage) = self.fetch(texts).await;
+        let vectors = answered.and_then(|vectors| {
+            vectors
+                .into_iter()
+                .map(|v| {
+                    matryoshka(v).ok_or_else(|| {
+                        final_err(
+                            Cause::Unreachable,
+                            format!("magpie answered a vector narrower than {WIDTH}"),
+                        )
+                    })
+                })
+                .collect()
+        });
+        if let Some(store) = &self.store {
+            let course = Course {
+                started,
+                duration: began.elapsed(),
+                first_token: None,
+                usage,
+                failed: vectors.is_err(),
+                texts: Some(i32::try_from(texts.len()).unwrap_or(i32::MAX)),
+            };
+            write(store, purpose.purpose(), &self.model, &course).await;
+        }
+        vectors
+    }
+
+    /// The vectors, or why there are none, and the `usage` object the reply carried.
+    async fn fetch(&self, texts: &[String]) -> (Result<Vec<Vec<f32>>, ModelError>, Option<Value>) {
+        let mut usage = None;
+        let vectors = self.ask(texts, &mut usage).await;
+        (vectors, usage)
+    }
+
+    async fn ask(
+        &self,
+        texts: &[String],
+        usage: &mut Option<Value>,
+    ) -> Result<Vec<Vec<f32>>, ModelError> {
         let fail = |msg| final_err(Cause::Unreachable, msg);
         let input: Vec<&str> = texts
             .iter()
@@ -438,6 +514,7 @@ impl Embedding {
             .json()
             .await
             .map_err(|error| fail(transport(&error, &self.key)))?;
+        *usage = answer.usage.filter(Value::is_object);
         answer.data.sort_by_key(|vector| vector.index);
         if answer.data.len() != texts.len() {
             return Err(fail(format!(
@@ -457,6 +534,7 @@ impl Embedding {
 #[derive(Deserialize)]
 struct Embedded {
     data: Vec<Vector>,
+    usage: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -466,19 +544,17 @@ struct Vector {
 }
 
 impl Embed for Embedding {
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, ModelError> {
-        self.fetch(texts)
-            .await?
-            .into_iter()
-            .map(|v| {
-                matryoshka(v).ok_or_else(|| {
-                    final_err(
-                        Cause::Unreachable,
-                        format!("magpie answered a vector narrower than {WIDTH}"),
-                    )
-                })
-            })
-            .collect()
+    async fn embed(
+        &self,
+        texts: &[String],
+        purpose: EmbedFor,
+    ) -> Result<Vec<Vec<f32>>, ModelError> {
+        // On a task of its own: a search its tool limit ends drops this future, and the request it already sent
+        // still answers and leaves its row.
+        let (embedding, texts) = (self.clone(), texts.to_vec());
+        tokio::spawn(async move { embedding.sent(&texts, &purpose).await })
+            .await
+            .unwrap_or_else(|error| Err(final_err(Cause::Unreachable, error.to_string())))
     }
 
     fn model(&self) -> &str {

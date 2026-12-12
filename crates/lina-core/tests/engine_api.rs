@@ -5,9 +5,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
-use lina_core::goals::cron;
-use lina_core::goals::tick::tick;
-use lina_core::goals::{RoutineChange, RoutineId};
+use lina_core::scheduler::cron;
+use lina_core::scheduler::tick::tick;
+use lina_core::scheduler::{RoutineChange, RoutineId};
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_mock_magpie as magpie;
 use magpie::{Magpie, Reply, Request};
@@ -736,6 +736,28 @@ async fn an_unreadable_cursor_gets_one_resync_and_the_stream_goes_on() {
         assert_change(&batch, "talk", "message", "alpha");
         assert!(batch["cursor"] == json!((before + 1).to_string()));
     }
+}
+
+#[tokio::test]
+async fn a_cursor_more_than_500_events_behind_gets_a_resync_not_the_backlog() {
+    let e = Env::alpha("events_backlog", Vec::new(), &[]);
+    let store = Store::connect(&e.db.app_dsn(), 1).await.unwrap();
+    let add = "INSERT INTO public.events (source, kind, id) SELECT 'talk', 'message', 'alpha' FROM generate_series(1, 501)";
+    let alpha = AgentId::new("alpha");
+    let r = store.scoped(&alpha, async |tx| {
+        tx.execute(add, &[]).await.map_err(Into::into)
+    });
+    r.await.unwrap();
+    let last: i64 = scalar(&store, "SELECT max(seq) FROM public.events").await;
+
+    let mut behind = e.ws(Some(&(last - 501).to_string())).await;
+    assert!(next_ws(&mut behind).await == json!({"cursor": last.to_string(), "resync": true}));
+    let mut within = e.ws(Some(&(last - 500).to_string())).await;
+    let batch = next_ws(&mut within).await;
+    assert!(
+        batch["cursor"] == json!(last.to_string())
+            && batch["events"].as_array().unwrap().len() == 500
+    );
 }
 
 #[tokio::test]

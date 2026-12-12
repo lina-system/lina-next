@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, type Mock, spyOn } from "bun:test";
+import * as dns from "node:dns";
 import type { FetchImpl } from "@oh-my-pi/pi-ai";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import type { SearchParams } from "@oh-my-pi/pi-coding-agent/web/search/providers/base";
@@ -70,7 +71,18 @@ const DDG_CHALLENGE = `<html><body><div class="anomaly-modal"></div></body></htm
 const ALPHA = { title: "Alpha", url: "https://a.example/one", snippet: "alpha snippet" };
 const alphaPage = html(ddgResult(ALPHA.url, ALPHA.title, ALPHA.snippet));
 
+interface LookupAll {
+	lookup(host: string, options: dns.LookupAllOptions): Promise<dns.LookupAddress[]>;
+}
+const resolver: LookupAll = dns.promises;
+
 describe("Public Web aggregate provider", () => {
+	let lookupSpy: Mock<LookupAll["lookup"]>;
+	beforeEach(() => {
+		lookupSpy = spyOn(resolver, "lookup").mockResolvedValue([{ address: "192.0.2.1", family: 4 }]);
+	});
+	afterEach(() => lookupSpy.mockRestore());
+
 	it("consolidates engines: dedups URL variants, ranks by consensus, keeps the best snippet", async () => {
 		const seen = new Set<string>();
 		const fetchMock = engines(

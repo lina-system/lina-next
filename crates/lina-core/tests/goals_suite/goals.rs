@@ -2,9 +2,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use lina_core::goals::{
-    self, Answer, Answered, Check, Claim, Claimed, End, EndedBy, GoalId, Gpu, MachineId, NewTask,
-    NewTodo, OpenedBy, Os, Reading, RunId, Source, TaskId, TaskKind, Verdict,
+    self, Answer, Answered, Check, Claim, Claimed, End, EndedBy, GoalId, NewTask, NewTodo,
+    OpenedBy, Reading, RunId, Source, TaskId, TaskKind, Verdict,
 };
+use lina_core::nodes::{self, Gpu, MachineId, Os};
 use lina_core::store::{AgentId, CoreLock, Store, StoreError};
 use serde_json::{Value, json};
 use tokio_postgres::error::SqlState;
@@ -44,7 +45,7 @@ impl Rec {
         open_goal(&self.s, "alpha", t, None).await
     }
     async fn m(&self, n: &str) -> MachineId {
-        sh! { &self.s, |tx| Ok(goals::machine_invite(tx, n, &self.agent, n, LEASE).await?.unwrap()) }
+        sh! { &self.s, |tx| Ok(nodes::machine_invite(tx, n, &self.agent, n, LEASE).await?.unwrap()) }
     }
     async fn add(&self, g: GoalId, ts: &[NewTask]) -> Vec<TaskId> {
         plan(&self.s, g, ts).await
@@ -78,7 +79,7 @@ impl Rec {
     }
     async fn see(&self, n: &str, os: Os, t: &str, gpus: Vec<Gpu>) -> MachineId {
         let (m, f) = (self.m(n).await, facts(os, gpus, 1, 32, 128_000));
-        sh! { &self.s, |tx| goals::machine_seen(tx, m, &[t.to_owned()], &f).await };
+        sh! { &self.s, |tx| nodes::machine_seen(tx, m, &[t.to_owned()], &f).await };
         m
     }
     async fn gpu(&self, n: &str, t: &str, idx: u32) -> MachineId {

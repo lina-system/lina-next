@@ -30,7 +30,7 @@ async fn seed(name: &str) -> Opened {
     let (db, store) = store(name).await;
     let conv_sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'alpha', 'app', 'You drive one goal of alpha.') RETURNING conversation_id";
     let app: Uuid = sq1(&store, "alpha", conv_sql, &[]).await;
-    let (goal, conv, _) = open_goal(&store, "alpha", "Make the desk", "do it well", &[]).await;
+    let (goal, conv) = reviewed_goal(&store, "Make the desk").await;
     let sql = "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, native, ts) VALUES ($1, 'agent', 'alpha', $2, $3, $4, 'agent', $5, 'x', $6, now()) RETURNING message_id";
     let (said, assistant): (i64, i64) = scoped(&store, "alpha", async |tx| {
         let p = json!({"ref": {"kind": "item", "id": goal.0.to_string()}});

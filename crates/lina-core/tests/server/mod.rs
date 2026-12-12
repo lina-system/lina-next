@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -68,6 +69,8 @@ pub struct Core {
     #[allow(dead_code, reason = "only the tests that write into the home read it")]
     pub home: PathBuf,
     stderr: Arc<Mutex<Vec<String>>>,
+    /// Gets a message once its stderr is read to the end.
+    read_out: Option<Mutex<Receiver<()>>>,
 }
 
 /// `lina-core serve` against this database and magpie, with the goal driver off and nothing set on where its output
@@ -236,11 +239,13 @@ impl Core {
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let lines = Arc::clone(&stderr);
         let pipe = child.stderr.take().unwrap();
+        let (end, read_out) = mpsc::channel();
         thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 eprintln!("{line}");
                 lines.lock().unwrap().push(line);
             }
+            let _ = end.send(());
         });
         // The line comes after the bind, so the port accepts from here on.
         let mut line = String::new();
@@ -250,6 +255,7 @@ impl Core {
         let mut core = Self::listening(child, &line);
         core.home = home;
         core.stderr = stderr;
+        core.read_out = Some(Mutex::new(read_out));
         core
     }
 
@@ -264,6 +270,7 @@ impl Core {
             agents: format!("http://{address}/api/lina/agents"),
             home: PathBuf::new(),
             stderr: Arc::default(),
+            read_out: None,
         }
     }
 
@@ -285,6 +292,24 @@ impl Core {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Stops the core and waits until its stderr is read to the end, so a check that a line is missing, or is there
+    /// once, sees every line the core wrote, however late the line is read.
+    #[allow(
+        dead_code,
+        reason = "only the tests that check what the core never wrote read it"
+    )]
+    pub fn stop_reading(&mut self) -> Vec<String> {
+        self.terminate();
+        if let Some(read_out) = self.read_out.take() {
+            read_out
+                .into_inner()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the core's stderr ends after it exits");
+        }
+        self.stderr()
     }
 
     /// The core's process id, whose children are the processes it started.

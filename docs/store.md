@@ -11,7 +11,7 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 | Schema | Holds |
 | --- | --- |
 | `talk` | conversations, turns, `session_lines`, messages, message parts, tool calls, summaries, notices |
-| `goals` | goals, tasks, runs, artifacts, todos, decisions (the goal plan's own; approval decisions are in `permissions`), retros, reports and their versions |
+| `goals` | goals, tasks, runs, artifacts, the failed commits of a run's files (`commit_failures`), todos, decisions (the goal plan's own; approval decisions are in `permissions`), retros, reports and their versions |
 | `memory` | raw sources and spans, `standing_rules`, Brain pages, aliases, lines, and line sources ([pages.md](core/pages.md)), embeddings (`qwen3-embedding-8b`, 1,024 dims) and chunks, external channel intake (`channel_*`), people and their links, and the search function |
 | `world` | agents, the owner, tastes |
 | `permissions` | call grants, decisions, pairings, secret store connections and uses |
@@ -42,11 +42,11 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 ## Backups and integrity checks
 
 ```sh
-lina-core storage backup <folder> --forge <git url with {repo}>
+lina-core storage backup <folder> --forge <git url with {repo}> [--store-container <name>]
 lina-core storage check --forge <git url with {repo}>
 lina-core data report <file> [--before <report>]
 ```
 
-- `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished.
-- `storage backup` writes `db.dump` (`pg_dump`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file S3 objects after restore.
+- `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished. Two kinds of rows a migration writes again in place count as `rewritten by a migration`: a table `services/store/renames.tsv` marks `rows`, when the report was taken before it moved; and a column a migration of `IN_PLACE` in `crates/lina-core/src/data_report.rs` sets from one value to another (`0212`, `public.events.source`), only when that migration ran after the report and only for the rows its transaction wrote (their `xmin` is its ledger row's), which must hold the new value and, with the old one put back, give the report's count and digest.
+- `storage backup` writes `db.dump` (`pg_dump`, or the store container's with `--store-container`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file S3 objects after restore.
 - Restoring a dump taken before migration `0204` or `0205` into a fresh cluster requires `CREATE ROLE honcho NOLOGIN` (pre-`0204`) or `CREATE ROLE lina_refiner NOLOGIN` (pre-`0205`) first; `lina-core migrate` drops them afterward.

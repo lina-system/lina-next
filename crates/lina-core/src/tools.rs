@@ -37,6 +37,7 @@ mod skills_list;
 mod todo_close;
 mod todo_open;
 mod verify;
+mod view;
 mod work_list;
 
 use std::{collections::BTreeMap, future::Future, path::PathBuf, time::Duration};
@@ -64,6 +65,8 @@ pub struct Entry {
     pub description: String,
     pub parameters: Value,
     pub step: Step,
+    /// For a tool whose calls differ in what they do: the step of one call, from its arguments.
+    pub step_of: Option<fn(&Value) -> Step>,
     pub preview: Box<dyn Fn(&Value) -> String + Send + Sync>,
     pub budget: Option<usize>,
     pub ask: Ask,
@@ -83,6 +86,7 @@ impl Entry {
             description: description.into(),
             parameters,
             step,
+            step_of: None,
             preview: Box::new(preview),
             budget,
             ask: Box::new(|_| None),
@@ -182,6 +186,7 @@ pub(super) fn decision<'a>(
         todo: None,
         message,
         why,
+        turn: None,
     }
 }
 
@@ -262,7 +267,7 @@ impl Tools {
                 clarify::register(&mut t);
                 reg!(t, needs; goal_open, remember);
                 if app == AppTools::All {
-                    reg!(t, needs; goal_tell, report, routine_set, skill_view, skills_list, todo_close, work_list);
+                    reg!(t, needs; goal_tell, report, routine_set, skill_view, skills_list, todo_close, view, work_list);
                 }
             }
         }
@@ -324,13 +329,26 @@ impl Tools {
         );
     }
 
-    pub fn engine_tools(&self) -> Vec<crate::wire::frame::Tool> {
+    /// Names the step of each call of a registered tool from the call's arguments.
+    pub(super) fn step_by(&mut self, name: &str, of: fn(&Value) -> Step) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.step_of = Some(of);
+        }
+    }
+
+    pub(crate) fn engine_tools(&self, kind: Kind) -> Vec<crate::wire::frame::Tool> {
+        use crate::wire::frame::ToolPackage;
+        let package = match kind {
+            Kind::App => ToolPackage::Conversation,
+            Kind::Goal => ToolPackage::Goal,
+        };
         self.entries
             .iter()
             .map(|(n, e)| crate::wire::frame::Tool {
                 name: n.clone(),
                 description: e.description.clone(),
                 parameters: e.parameters.clone(),
+                load_mode: package.load_mode(n),
             })
             .collect()
     }
@@ -341,8 +359,10 @@ impl Tools {
         self.entries.contains_key(name)
     }
 
-    pub fn step(&self, name: &str) -> Step {
-        self.entries.get(name).map_or(Step::Other, |e| e.step)
+    pub fn step(&self, name: &str, arguments: &Value) -> Step {
+        self.entries.get(name).map_or(Step::Other, |e| {
+            e.step_of.map_or(e.step, |of| of(arguments))
+        })
     }
     pub fn preview(&self, name: &str, arguments: &Value) -> String {
         self.entries
@@ -456,9 +476,10 @@ mod tests {
         for kind in [Kind::App, Kind::Goal] {
             let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn };
             let tools = Tools::host(&needs);
-            if kind == Kind::App { assert_eq!(tools.step("not_a_tool"), Step::Other); }
-            for tool in tools.engine_tools() {
-                let step = tools.step(&tool.name).as_str().to_owned();
+            if kind == Kind::App { assert_eq!(tools.step("not_a_tool", &Value::Null), Step::Other); }
+            assert_eq!(tools.hosts("view"), kind == Kind::App, "a goal session has no tool for views");
+            for tool in tools.engine_tools(kind) {
+                let step = tools.step(&tool.name, &Value::Null).as_str().to_owned();
                 if let Some(prev) = found.insert(tool.name, step.clone()) { assert_eq!(prev, step); }
             }
         }
@@ -466,7 +487,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "clarify=asking_the_person goal_open=goal goal_set=goal goal_tell=goal notice=other open=memory plan=goal remember=memory report=report routine_set=other run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list verify=goal work_list=other";
+        let pairs = "clarify=asking_the_person goal_open=goal goal_set=goal goal_tell=goal notice=other open=memory plan=goal remember=memory report=report routine_set=other run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open"]);
         assert!(found.values().all(|s| contract.contains(s)));

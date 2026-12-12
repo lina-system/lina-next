@@ -1,0 +1,93 @@
+{
+  "lina_view": 1,
+  "id": "view_7c2e91a04b6d",
+  "title": "Review queue",
+  "owner": "alpha",
+  "goal": null,
+  "sources": {
+    "items": {
+      "kind": "records",
+      "file": {
+        "repo": "inbox",
+        "path": "views/view_7c2e91a04b6d/data/items.json"
+      },
+      "fields": {
+        "title": {
+          "type": "text"
+        },
+        "state": {
+          "type": "choice",
+          "options": [
+            {
+              "value": "waiting",
+              "label": "Waiting"
+            },
+            {
+              "value": "reviewed",
+              "label": "Reviewed"
+            },
+            {
+              "value": "returned",
+              "label": "Sent back"
+            }
+          ]
+        },
+        "note": {
+          "type": "text"
+        }
+      }
+    }
+  },
+  "layout": [
+    {
+      "id": "new_item",
+      "kind": "input",
+      "source": "items",
+      "fields": [
+        {
+          "key": "title",
+          "label": "What to review"
+        },
+        {
+          "key": "note",
+          "label": "Note"
+        }
+      ]
+    },
+    {
+      "id": "by_state",
+      "kind": "status",
+      "of": "queue",
+      "source": "items",
+      "key": "state",
+      "filter": true
+    },
+    {
+      "id": "queue",
+      "kind": "collection",
+      "source": "items",
+      "fields": [
+        {
+          "key": "title",
+          "label": "Item"
+        },
+        {
+          "key": "state",
+          "label": "State"
+        },
+        {
+          "key": "note",
+          "label": "Note"
+        }
+      ],
+      "hide": []
+    }
+  ],
+  "actions": {
+    "items": [
+      "add",
+      "set",
+      "remove"
+    ]
+  }
+}

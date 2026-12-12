@@ -1,6 +1,7 @@
 //! What `lina-core serve` serves under `/api/lina`: token check, shared state, views, events socket, and `Error`
 //! refusals. Each domain lives in a file under `serve/`.
 
+mod access;
 mod app;
 mod decisions;
 mod desk;
@@ -13,6 +14,7 @@ mod node;
 mod push;
 mod settings;
 mod talk;
+mod views;
 
 use std::{
     collections::HashMap,
@@ -220,6 +222,7 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let (cors, goal_driver) = (core.cors, core.goal_driver);
     let app_folder = core.app;
     let vapid = push::Vapid::from_env();
+    let model = core.model.recording(core.store.clone());
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
@@ -237,10 +240,10 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         push_key: vapid.as_ref().map(|v| v.public.clone()),
         services: Services {
             app_tools: AppTools::All,
-            embed: core.model.embedding(),
+            embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
-            model: core.model.recording(core.store.clone()),
+            model,
             refine: Notify::new(),
             running: Running::default(),
             secrets: core.secrets,
@@ -260,6 +263,8 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     let mut api = Router::new()
         .merge(decisions::routes())
         .merge(desk::routes(large_files::file_limit(&app)))
+        .merge(views::routes())
+        .merge(access::routes())
         .merge(devices::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))

@@ -12,13 +12,14 @@ use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
-use lina_core::goals::cron::{self as routine, RoutineError};
-use lina_core::goals::{self, RoutineChange};
 use lina_core::large_files::{Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
+use lina_core::nodes;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
+use lina_core::scheduler::RoutineChange;
+use lina_core::scheduler::cron::{self as routine, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::voice::{self, VoiceError};
@@ -62,7 +63,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>]
-       lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>]
+       lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
        lina-core voice check --engine <lina-engine> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
@@ -373,14 +374,15 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         required("LINA_APP_TOKEN")?,
         magpie()?,
     );
-    // Probe before printing listening so tests and the embed refiner do not race the first request.
-    model.probe_embedding().await;
     let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
         Store::connect(&dsn, 8).await?,
         OwnerStore::connect(owner_config()?, 2).await?,
     );
+    // Probe before printing listening so tests and the embed refiner do not race the first request, and once the
+    // store is open, which keeps the probe's row.
+    model.probe_embedding(&store).await;
     let listener = TcpListener::bind(listen).await?;
     // Register signal streams before printing listening so a stop right after startup still ends engines.
     let (mut terminate, mut interrupt) = (
@@ -605,14 +607,14 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (keeper, core) = keeper.zip(core).ok_or(Error::Usage)?;
-    let code = goals::invite_code();
+    let code = nodes::invite_code();
     let (store, keeper) = (
         Store::connect(&required("LINA_STORE_DSN")?, 1).await?,
         AgentId::new(keeper),
     );
     let invited = store
         .shared(async |tx| {
-            goals::machine_invite(tx, name, &keeper, &code, goals::INVITE_LIFE).await
+            nodes::machine_invite(tx, name, &keeper, &code, nodes::INVITE_LIFE).await
         })
         .await?;
     if invited.is_none() {

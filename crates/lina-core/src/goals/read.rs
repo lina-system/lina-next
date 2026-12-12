@@ -47,10 +47,10 @@ macro_rules! item_select {
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose, 'area', g.area, 'direction', g.direction,
-                        'decided', ARRAY(SELECT d.sentence FROM goals.decisions d
-                            WHERE d.goal_id = g.goal_id AND d.sentence IS NOT NULL ORDER BY d.decision_id),
+                        'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
+                            WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(json_build_object(
-                                    'sentence', d.sentence, 'data', d.data, 'origin', d.origin, 'tier', d.tier)
+                                    'sentence', ", super::drift::history_sentence!(), ", 'data', CASE WHEN d.data -> 'area_correction' IS NULL THEN d.data END, 'origin', d.origin, 'tier', d.tier)
                                 ORDER BY d.decision_id)
                             FROM goals.decisions d WHERE d.goal_id = g.goal_id), '[]'),
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
@@ -93,6 +93,7 @@ macro_rules! item_select {
                           (w.opened_by = 'person'
                            OR (cardinality(w.options) = 0 AND NOT w.judgement
                                AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
+                               AND w.once_key IS DISTINCT FROM 'linking'
                                AND (w.goal_id IS NULL OR g.state IN ('done', 'stopped')))))
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END
@@ -141,41 +142,6 @@ static ITEM: LazyLock<String> =
     LazyLock::new(|| with_no_node(concat!(item_select!("$2"), " WHERE i.item_id = $1")));
 const AGENT_SERVED: &str =
     "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
-const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
-        floor(extract(epoch FROM m.seen_at))::bigint,
-        coalesce((m.facts->>'slots')::int, 0),
-        (SELECT count(*) FROM goals.runs r WHERE r.node_id = m.node_id AND r.state = 'running'),
-        CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
-            SELECT coalesce(json_agg(json_build_object(
-                'name', k,
-                'state', CASE WHEN m.failing ? k THEN 'failing' ELSE 'passing' END,
-                'failure', CASE WHEN m.failing ? k THEN json_build_object(
-                    'kind', m.failing->k->'kind', 'exitCode', m.failing->k->'exit_code',
-                    'tail', m.failing->k->'tail', 'since', m.failing->k->'since') END,
-                'signIn', (SELECT a.state FROM public.node_asks a
-                           WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
-                             AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1),
-                'signingIn', EXISTS (SELECT 1 FROM public.node_asks a
-                                     WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
-                                       AND a.ended_at IS NULL))
-                ORDER BY k), '[]')
-            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)) AS named(k))
-        ELSE '[]' END,
-        m.facts->>'os', m.facts->>'arch', (m.facts->>'cpus')::int, (m.facts->>'memory')::bigint,
-        (m.facts->>'steady')::boolean, (m.facts->>'fast_link')::boolean,
-        ARRAY(SELECT jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END)),
-        ARRAY(SELECT jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END)),
-        (SELECT coalesce(json_agg(json_build_object(
-                'index', g->'index', 'memory', g->'memory',
-                'busy', EXISTS (SELECT 1 FROM goals.runs r
-                                WHERE r.node_id = m.node_id AND r.state = 'running'
-                                  AND r.gpu = (g->>'index')::bigint))
-                ORDER BY (g->>'index')::bigint), '[]')
-            FROM jsonb_array_elements(
-                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
-    FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos
@@ -252,29 +218,6 @@ pub struct Person {
     pub lina_agent: Option<String>,
     pub watch_agent: Option<String>,
     pub name: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Machine {
-    pub name: String,
-    pub keeper: String,
-    pub joined: bool,
-    #[serde(rename = "seenAt")]
-    pub seen_at: Option<i64>,
-    pub cap: i32,
-    pub running: i64,
-    pub tools: Value,
-    pub os: Option<String>,
-    pub arch: Option<String>,
-    pub cpus: Option<i32>,
-    pub memory: Option<i64>,
-    pub steady: Option<bool>,
-    #[serde(rename = "fastLink")]
-    pub fast_link: Option<bool>,
-    pub unconfined: Vec<String>,
-    #[serde(rename = "userSetup")]
-    pub user_setup: Vec<String>,
-    pub gpus: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,28 +335,6 @@ pub async fn agents(tx: &Transaction<'_>) -> Result<Vec<Agent>, StoreError> {
         model: r.get(4),
         reasoning_effort: r.get(5),
         color: r.get(6),
-    })
-    .await
-}
-
-pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
-    query_map(tx, MACHINES, &[], |r| Machine {
-        name: r.get(0),
-        keeper: r.get(1),
-        joined: r.get(2),
-        seen_at: r.get(3),
-        cap: r.get(4),
-        running: r.get(5),
-        tools: r.get(6),
-        os: r.get(7),
-        arch: r.get(8),
-        cpus: r.get(9),
-        memory: r.get(10),
-        steady: r.get(11),
-        fast_link: r.get(12),
-        unconfined: r.get(13),
-        user_setup: r.get(14),
-        gpus: r.get(15),
     })
     .await
 }

@@ -23,7 +23,7 @@ export function DeskFileScreen({ path, read }: { path: string; read: (source: So
   );
 }
 
-function Contents({ preview, name, content }: { preview: Preview; name: string; content: Content }) {
+export function Contents({ preview, name, content }: { preview: Preview; name: string; content: Content }) {
   if (preview === "text" || preview === "markdown") return <TextPreview content={content} markdown={preview === "markdown"} />;
   if (preview === "image") return <ImagePreview name={name} content={content} />;
   if (preview === "pdf") return <PdfPages content={content} />;

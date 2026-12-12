@@ -12,7 +12,7 @@ A listing carries meaning when related items sit together along one clear axis; 
 ## Workflow
 
 1. Pin the listing and its items: the ordered set in focus, inside the scope the person gave.
-2. Name the one principle that makes the order most meaningful, from workflow or lifecycle sequence, dependency, grouping by kind, severity, frequency, alphabetical. If a latent order already exists, surface it and complete it instead of imposing a new one. When it is unclear whether the current order is deliberate, surface that call to the person and let them decide; move nothing until they do.
+2. Name the one principle that makes the order most meaningful, from workflow or lifecycle sequence, dependency, grouping by kind, severity, frequency, alphabetical. If a latent order already exists, surface it and complete it instead of imposing a new one. When it is unclear whether the current order is deliberate and every file holding the listing is tracked by Git with no uncommitted change, take the likelier reading and name that call in the report, with each changed file and the commit before the change, which undoes it. Otherwise surface that call to the person and move nothing until they decide.
 3. Put kin next to each other, then sequence those clusters by that one principle.
 4. When the principle is a measured count (how often each item is used, how often it is searched), read each count from the record the listing serves and use it as a starting order, never as the sort key itself. Lead with the item the others are reached through, keep kin together even when their counts differ, let the reading or working order a newcomer follows decide the rest, and let the count settle only what that order leaves open. Name each place the result departs from the count and why.
 5. Move items into the new order in place. Reword nothing; add nothing; remove nothing.
@@ -23,7 +23,7 @@ A listing carries meaning when related items sit together along one clear axis; 
 - Reorder only: never reword, add, remove, split, or merge an item. Those are other reflexes.
 - Use one principle a reader can name; never blend incompatible sorts in one listing.
 - Before sorting by that principle, place every item that another item depends on before it, and keep every precedence the person stated; a dependency constrains the sort and is never a second principle. An item that produces knowledge (research, a survey, a measurement) is depended on by every plan or build it would inform even when none of them names it, so it goes before them; its breadth or open end never sends it to the back, since what it finds late is work redone.
-- Respect a deliberate order: when the current sequence already encodes a real principle, complete and tidy it rather than replacing it, and surface the call when unclear.
+- Respect a deliberate order: when the current sequence already encodes a real principle, complete and tidy it rather than replacing it, and name the call in the report when unclear.
 - Act only inside the scope a human named or that a pipeline they invoked passes on. Never choose a listing yourself; its order is the person's call, and a reorder reflex choosing its own target churns what nobody asked to move.
 - Mirrored copies of one set get the same order.
 - Edit safely: assert each item exists before moving it and report a MISS rather than dropping it silently; edit unicode-safe; script a large structural move instead of sweeping by hand.

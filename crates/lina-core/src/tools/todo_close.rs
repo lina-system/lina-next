@@ -8,14 +8,19 @@ use crate::goals::{self, EndedBy, Source, TodoId};
 use crate::talk;
 
 const BUDGET: usize = 1_000;
-const KEEPER: &str =
-    "SELECT judgement AND state = 'open' FROM goals.todos WHERE todo_id = $1 AND keeper = $2";
+/// Whether the to-do is an open judgement, and whether it is a card at the gate: an approval card or a matching of
+/// people's accounts, as `todos_gated_wait` (0213) tells one.
+const KEEPER: &str = "SELECT judgement AND state = 'open',
+        state = 'open' AND (approval IS NOT NULL OR coalesce(once_key = 'linking' OR once_key LIKE 'question:%:approval:%', false))
+    FROM goals.todos WHERE todo_id = $1 AND keeper = $2";
 const ENDED: &str = "SELECT answer, ended_by FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'done'";
 const NOT_KEPT: &str = "no open to-do you keep has that id";
 const WORD: &str = "SELECT message_id, content FROM talk.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'
     ORDER BY message_id DESC LIMIT 1";
+const GATE: &str = "this card is at the gate: only the person's own answer on it ends it, never a message or your reading \
+of one (lina#134). Leave it open; it stays on their list";
 const NO_SOURCE: &str = "todo_close needs a source: this_turn, earlier or evidence";
 const NO_WORD: &str = "this turn holds no message of the person's: say earlier or evidence";
 const JUDGEMENT: &str = "a judgement is the person's to answer: close it only with this_turn, on their words of this turn; your reading of earlier talk or of evidence is not their answer";
@@ -50,6 +55,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             Ok(ctx.tx(async |tx| {
                 let row = tx.query_opt(KEEPER, &[&todo, &ctx.agent.as_str()]).await?;
                 let kept = row.is_some();
+                ensure!(!row.as_ref().is_some_and(|r| r.get::<_, bool>(1)), GATE);
                 ensure!(source.is_none() || !row.is_some_and(|r| r.get::<_, bool>(0)), JUDGEMENT);
                 let (source, stored) = match source {
                     Some(s) => (s, None),

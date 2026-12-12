@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -56,6 +56,14 @@ try {
     check(isDir, `prepared directory exists: ${portable(prepared)}`);
     if (isDir) { check(globSync('**/.git', { cwd: prepared }).length === 0, 'prepared directory contains no .git'); check(!inside(repo, realpathSync(prepared)) && !inside(realpathSync(prepared), repo), 'prepared tree is separate from the checkout'); }
   }
+  // `cp -R` and `git switch` write the prepared tree over the checkout, and an ignored file there has no copy anywhere
+  // else: a prepared path equal to an ignored file, or one that is its folder or lies under it, refuses the handoff.
+  const preparedFiles = branchMode ? git('ls-tree', '-r', '-z', '--name-only', preparedTip).split('\0').filter(Boolean)
+    : prepared && existsSync(prepared) && statSync(prepared).isDirectory() ? readdirSync(prepared, { recursive: true, withFileTypes: true }).filter(e => !e.isDirectory()).map(e => relative(prepared, join(e.parentPath, e.name)).split(sep).join('/')) : [];
+  const ancestors = p => p.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));
+  const claimed = new Set(preparedFiles.flatMap(p => [p, ...ancestors(p)]));
+  const overwritten = git('ls-files', '-z', '--others', '--ignored', '--exclude-standard').split('\0').filter(Boolean).filter(p => claimed.has(p) || ancestors(p).some(a => preparedFiles.includes(a)));
+  check(overwritten.length === 0, `prepared tree overwrites no ignored file of the checkout${overwritten.length ? `: ${overwritten.join(', ')}` : ''}`);
   if (failed) process.exit(2);
 
   const ledgers = new Set();
@@ -80,16 +88,15 @@ try {
   let readback = `${snapshot}-readback`; for (let suffix = 1; existsSync(readback); suffix++) readback = `${snapshot}-readback-${suffix}`;
   const cloneSource = existsSync(resolve(repo, url)) ? portable(realpathSync(resolve(repo, url))) : url, pathQuote = p => quote(portable(p)), inRepo = f => pathQuote(resolve(repo, f));
   const restore = () => files.flatMap(f => [`mkdir -p ${pathQuote(dirname(resolve(repo, f)))}`, `cp ${pathQuote(resolve(snapshot, f))} ${inRepo(f)}`]);
-  const lines = ['set -eu', `cd ${pathQuote(repo)}`], human = action => lines.push({ action });
+  const lines = ['set -eu', `cd ${pathQuote(repo)}`], human = (action, note = '') => lines.push({ action, note });
   if (snapshotOnly) lines.push(`git branch ${quote(archive)} ${quote(oldTip)}`);
-  else { lines.push(`git switch -c ${quote(archive)} ${quote(oldTip)}`, ...restore()); if (files.length) lines.push(`git add -f -- ${files.map(inRepo).join(' ')}`); lines.push('git diff --cached --stat'); human('commit'); lines.push(`git commit -m ${quote(archiveMessage)}${files.length ? '' : ' --allow-empty'}`); }
+  else { lines.push(`git switch -c ${quote(archive)} ${quote(oldTip)}`, ...restore()); if (files.length) lines.push(`git add -f -- ${files.map(inRepo).join(' ')}`); lines.push('git diff --cached --stat', `git commit -m ${quote(archiveMessage)}${files.length ? '' : ' --allow-empty'}`); }
   human('push'); lines.push(`git push ${quote(remote)} ${quote(`refs/heads/${archive}:refs/heads/${archive}`)}`);
-  if (branchMode) lines.push('git switch --detach --quiet', `git update-ref -m ${quote(`restart: main to ${options['prepared-branch']}`)} refs/heads/main ${preparedTip} ${oldTip}`, 'git switch main');
-  else { lines.push(`git switch --orphan ${quote(restart)}`, `cp -R ${pathQuote(`${prepared}/.`)} .`, 'git add --all'); if (files.length) lines.push(`test -z "$(git ls-files -- ${files.map(inRepo).join(' ')})"`); human('commit'); lines.push(`git commit -m ${quote(restartMessage)}`, 'git branch -M main'); }
+  if (branchMode) lines.push('git switch --detach --quiet', `git update-ref -m ${quote(`restart: main to ${options['prepared-branch']}`)} refs/heads/main ${preparedTip} ${oldTip}`, 'git switch --no-overwrite-ignore main');
+  else { lines.push(`git switch --orphan ${quote(restart)}`, `cp -R ${pathQuote(`${prepared}/.`)} .`, 'git add --all'); if (files.length) lines.push(`test -z "$(git ls-files -- ${files.map(inRepo).join(' ')})"`); lines.push(`git commit -m ${quote(restartMessage)}`, 'git branch -M main'); }
   if (!snapshotOnly) lines.push(...restore());
-  human('push'); lines.push(`git push --force-with-lease=refs/heads/main:${oldTip} ${quote(remote)} main`, `git clone --branch main -- ${quote(cloneSource)} ${pathQuote(readback)}`, `cd ${pathQuote(readback)}`, `git checkout ${quote(archive)}`);
+  human('forced push', ' In a conversation or goal session the core asks at this command, and that ask is the go.'); lines.push(`git push --force-with-lease=refs/heads/main:${oldTip} ${quote(remote)} main`, `git clone --branch main -- ${quote(cloneSource)} ${pathQuote(readback)}`, `cd ${pathQuote(readback)}`, `git checkout ${quote(archive)}`);
   if (snapshotOnly) lines.push(`test "$(git rev-parse HEAD)" = ${oldTip}`, ...files.map(f => `test -f ${pathQuote(resolve(snapshot, f))}`)); else lines.push(...files.map(f => `cat ${pathQuote(resolve(readback, f))}`));
   lines.push(...(branchMode ? ['git rev-parse main', `test "$(git rev-parse main)" = ${preparedTip}`] : ['git rev-list --count main', 'test "$(git rev-list --count main)" = 1']));
-  const total = lines.filter(l => typeof l !== 'string').length; let number = 0;
-  console.log(lines.map(l => typeof l === 'string' ? l : `# STOP: human action ${++number} of ${total}; the skill does not execute this ${l.action}.`).join('\n'));
+  console.log(lines.map(l => typeof l === 'string' ? l : `# STOP: the person's go comes before this ${l.action}.${l.note}`).join('\n'));
 } catch (error) { console.error(`FAIL: ${error.message.replace(/[\r\n]+/g, ' ')}`); process.exitCode = 2; }

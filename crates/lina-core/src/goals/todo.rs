@@ -524,6 +524,7 @@ pub async fn todo_close(
                 todo: Some(todo),
                 message,
                 why: corrected.as_deref(),
+                turn: None,
             };
             decision_add(tx, goal, decision).await?;
         }
@@ -611,6 +612,7 @@ pub async fn went_ahead(
         todo: Some(todo),
         message: None,
         why: Some("nobody answered"),
+        turn: None,
     };
     decision_add(tx, goal, decision).await
 }
@@ -641,6 +643,19 @@ pub async fn todo_revise(
     Ok(true)
 }
 
+/// The same question as a row's (lina#766): its text, `$text`, up to case, spacing and end punctuation, and its
+/// options, `$options`, as a set.
+macro_rules! same_question {
+    ($text:literal, $options:literal) => {
+        concat!(
+            "lower(regexp_replace(regexp_replace(btrim(what), '\\s+', ' ', 'g'), '[\\s?.!？。！]+$', ''))
+            = lower(regexp_replace(regexp_replace(btrim(", $text, "), '\\s+', ' ', 'g'), '[\\s?.!？。！]+$', ''))
+            AND coalesce((SELECT array_agg(o ORDER BY o) FROM unnest(options) AS o), '{}')
+            = coalesce((SELECT array_agg(o ORDER BY o) FROM unnest(", $options, "::text[]) AS o), '{}')"
+        )
+    };
+}
+
 /// Where a decision was asked, the only place its earlier answer stands for it (lina#766).
 #[derive(Clone, Copy, Debug)]
 pub enum AskedIn {
@@ -652,16 +667,45 @@ pub enum AskedIn {
 /// The person's answer to the same decision this agent asked before in the same place (lina#766): the same text up to
 /// case, spacing and end punctuation, and the same options as a set. A judgement never counts: it is asked each time.
 /// Outside goals only a to-do asked in this very conversation counts (`$5`); one with no known conversation never does.
-const ANSWERED_BEFORE: &str = "SELECT todo_id, answer FROM goals.todos
+const ANSWERED_BEFORE: &str = concat!(
+    "SELECT todo_id, answer FROM goals.todos
     WHERE keeper = $1 AND (goal_id = $2 OR $2::uuid IS NULL AND goal_id IS NULL AND asked_in = $5)
         AND opened_by = 'agent' AND once_key IS NULL
         AND state = 'done' AND ended_by = 'person' AND answer IS NOT NULL AND answer <> '' AND NOT judgement
-        AND cardinality(options) > 0
-        AND lower(regexp_replace(regexp_replace(btrim(what), '\\s+', ' ', 'g'), '[\\s?.!？。！]+$', ''))
-            = lower(regexp_replace(regexp_replace(btrim($3), '\\s+', ' ', 'g'), '[\\s?.!？。！]+$', ''))
-        AND (SELECT array_agg(o ORDER BY o) FROM unnest(options) AS o)
-            = (SELECT array_agg(o ORDER BY o) FROM unnest($4::text[]) AS o)
-    ORDER BY state_at DESC, todo_id LIMIT 1";
+        AND cardinality(options) > 0 AND ",
+    same_question!("$3", "$4"),
+    " ORDER BY state_at DESC, todo_id LIMIT 1"
+);
+
+/// The answer the person gave to the same clarification question in one conversation (`$1` its question prefix): the
+/// same key (`$2`), or the same text (`$3`) with the same choices (`$4`). A secret, a judgement and an approval never
+/// count.
+const QUESTION_ANSWERED_BEFORE: &str = concat!(
+    "SELECT answer FROM goals.todos WHERE state = 'done' AND ended_by = 'person' AND answer IS NOT NULL AND answer <> ''
+        AND starts_with(once_key, $1 || 'clarify:') AND split_part(substr(once_key, length($1) + 9), ':', 2) = ''
+        AND NOT judgement AND approval IS NULL
+        AND (once_key = $2 OR ",
+    same_question!("$3", "$4"),
+    ") ORDER BY state_at DESC, todo_id LIMIT 1"
+);
+
+/// The person's answer to a clarification question asked again in the conversation of `prefix` (lina#766), for
+/// [`crate::permissions::ask::todo::answered_before`], which decides which questions may take one.
+pub async fn question_answered_before(
+    tx: &Transaction<'_>,
+    prefix: &str,
+    once_key: &str,
+    what: &str,
+    options: &[String],
+) -> Result<Option<String>, StoreError> {
+    let row = tx
+        .query_opt(
+            QUESTION_ANSWERED_BEFORE,
+            &[&prefix, &once_key, &what, &options],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
+}
 
 pub async fn todo_answered_before(
     tx: &Transaction<'_>,

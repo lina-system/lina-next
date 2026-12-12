@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::frame::{McpServer, Transport};
+use super::frame::{McpServer, ToolLoadMode, Transport};
 
 /// Legacy seeded web search entries; web search is now the engine's own `web_search`.
 const SEEDED: [(&str, &str); 2] = [
@@ -167,6 +167,8 @@ fn server(home: &Path, name: &str, entry: Value) -> Result<(McpServer, Access), 
             name: name.to_owned(),
             transport,
             timeout_ms,
+            load_mode: ToolLoadMode::Discoverable,
+            tool_modes: BTreeMap::new(),
         },
         Access {
             trust,
@@ -274,11 +276,11 @@ mod tests {
         }));
         let (servers, trust) = home.sent(&["files", "web", "odd", "loud", "calm", "both", "neither", "broken", "gone"]);
         assert_eq!(servers, json!([
-            {"name": "calm", "command": "prog"},
-            {"name": "files", "command": "prog", "args": ["-v"], "env": {"A": "1"}, "timeout_ms": 1500},
-            {"name": "loud", "command": "prog", "timeout_ms": 2_147_483_646},
-            {"name": "odd", "url": "https://example.test/odd"},
-            {"name": "web", "url": "https://example.test/mcp", "headers": {"X-Key": "k"}},
+            {"name": "calm", "command": "prog", "load_mode": "discoverable"},
+            {"name": "files", "command": "prog", "args": ["-v"], "env": {"A": "1"}, "timeout_ms": 1500, "load_mode": "discoverable"},
+            {"name": "loud", "command": "prog", "timeout_ms": 2_147_483_646, "load_mode": "discoverable"},
+            {"name": "odd", "url": "https://example.test/odd", "load_mode": "discoverable"},
+            {"name": "web", "url": "https://example.test/mcp", "headers": {"X-Key": "k"}, "load_mode": "discoverable"},
         ]));
         assert_eq!(trust, [
             ("calm".into(), Trust::Full), ("files".into(), Trust::Full),
@@ -289,7 +291,7 @@ mod tests {
 
         let seeded = Home::new(json!({"exa": {"url": "https://mcp.exa.ai/mcp"}, "parallel": {"url": "https://example.test/own"}}));
         let before = fs::read(seeded.0.join("mcp.json")).unwrap();
-        assert_eq!(seeded.sent(&["exa", "parallel"]).0, json!([{"name": "parallel", "url": "https://example.test/own"}]));
+        assert_eq!(seeded.sent(&["exa", "parallel"]).0, json!([{"name": "parallel", "url": "https://example.test/own", "load_mode": "discoverable"}]));
         assert_eq!(fs::read(seeded.0.join("mcp.json")).unwrap(), before);
     }
 
@@ -309,6 +311,6 @@ mod tests {
         let granted = read(&home.0, &["files".into(), "mail".into()]);
         assert_eq!(granted.access["files"].secrets, ["two\\nlines", "env-value", "two\nlines"]);
         assert_eq!(granted.access["mail"].secrets, ["Bearer invented-access", "invented-refresh", "invented-access", "invented-client", "header-value"]);
-        assert_eq!(home.sent(&["my mail", "cal"]).0, json!([{"name": "my mail", "url": "https://example.test/mail", "headers": {"Authorization": "Bearer invented-access"}}]));
+        assert_eq!(home.sent(&["my mail", "cal"]).0, json!([{"name": "my mail", "url": "https://example.test/mail", "headers": {"Authorization": "Bearer invented-access"}, "load_mode": "discoverable"}]));
     }
 }

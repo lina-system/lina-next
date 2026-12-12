@@ -14,9 +14,10 @@ pub use crate::server::{Core, GOAL_DRIVER_ON, OWNER_ADDRESS, TOKEN, owner_args};
 use crate::support;
 pub use crate::support::Database;
 pub use lina_core::goals::{
-    self, Claim, Claimed, End, Facts, GoalId, MachineId, NewRun, NewTask, NewTodo, OpenedBy,
-    Reading, RunId, Stand, StartedBy, TaskId, TaskKind, TodoId,
+    self, Claim, Claimed, End, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, RunId, Stand,
+    StartedBy, TaskId, TaskKind, TodoId,
 };
+pub use lina_core::nodes::{self, Facts, MachineId};
 use lina_core::settings;
 pub use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use reqwest::StatusCode;
@@ -281,8 +282,8 @@ pub async fn invite_join(s: &Store, name: &str) -> (MachineId, String) {
     let tok = format!("synthetic-token-{name}");
     let id = shared(s, async |tx| {
         let ttl = Duration::from_secs(600);
-        goals::machine_invite(tx, name, &alpha(), name, ttl).await?;
-        goals::machine_join(tx, name, &tok).await
+        nodes::machine_invite(tx, name, &alpha(), name, ttl).await?;
+        nodes::machine_join(tx, name, &tok).await
     })
     .await
     .unwrap();
@@ -299,7 +300,7 @@ pub async fn join_machine(
     let f = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128_000, "slots": 1, "steady": true, "fast_link": true, "unconfined": unconfined});
     let facts: Facts = serde_json::from_value(f).unwrap();
     shared(s, async |tx| {
-        goals::machine_seen(tx, id, &owned, &facts).await
+        nodes::machine_seen(tx, id, &owned, &facts).await
     })
     .await;
     (id, tok)
@@ -365,8 +366,54 @@ pub async fn open_goal(
     })
     .await
 }
+pub async fn reviewed_goal(s: &Store, title: &str) -> (GoalId, Uuid) {
+    let (machine, _) = invite_join(s, "box").await;
+    let task = new_task(title, other());
+    let (goal, conv, tasks) = open_goal(s, "alpha", title, "do it well", &[task]).await;
+    let cl = shared(s, async |tx| {
+        let new = NewRun {
+            brief: title,
+            started_by: StartedBy::Plan,
+            tool: None,
+        };
+        goals::run_queue(tx, tasks[0], new).await?;
+        Ok(goals::run_claim(
+            tx,
+            machine,
+            &["claude".into()],
+            &[],
+            Duration::from_secs(600),
+        )
+        .await?
+        .unwrap())
+    })
+    .await;
+    let report = "result: done\nstands: Work complete.\nnext: Review the work.";
+    assert!(end_run(s, cl.run, cl.claim, Some(report)).await);
+    goals::verify::one(s, cl.run).await.unwrap();
+    assert!(
+        shared(s, async |tx| {
+            goals::run_verdict(
+                tx,
+                cl.run,
+                &alpha(),
+                goals::Verdict::Accepted,
+                "Checked the work",
+            )
+            .await
+        })
+        .await
+    );
+    (goal, conv)
+}
+
+pub const NOTES_CONDITION: &str = r#"{"nonempty_files":["notes.md"]}"#;
+
 pub async fn one_task(s: &Store) -> (GoalId, Uuid, TaskId) {
-    let tasks = [new_task("Collect vendors", other())];
+    let tasks = [NewTask {
+        done_when: NOTES_CONDITION.into(),
+        ..new_task("Collect vendors", other())
+    }];
     let (g, c, t) = open_goal(s, "alpha", "Find chair vendors", "do it well", &tasks).await;
     (g, c, t[0])
 }

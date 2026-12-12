@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{Kind, RoutineId, event, exec, exec_hit, lock, query_col, query_map};
-use crate::goals::cron::{RoutineError, next_slot};
+use super::cron::{RoutineError, next_slot};
+use super::{RoutineId, event, exec, exec_hit, lock, query_col, query_map};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const STORED: &str = "SELECT cron, zone, prompt, state = 'on' FROM public.routines
@@ -169,7 +169,7 @@ pub async fn routine_set(
         ],
     )
     .await?;
-    event(tx, Kind::Routine, id).await?;
+    event(tx, id).await?;
     Ok(Ok(RoutineId(id)))
 }
 
@@ -241,7 +241,7 @@ pub async fn routine_fire(tx: &Transaction<'_>, due: &Due, fire: Fire) -> Result
         ],
     )
     .await?;
-    event(tx, Kind::Routine, due.routine.0).await?;
+    event(tx, due.routine.0).await?;
     Ok(true)
 }
 
@@ -281,7 +281,7 @@ pub async fn routine_move(
     if !moved {
         return Ok(false);
     }
-    event(tx, Kind::Routine, id.0).await?;
+    event(tx, id.0).await?;
     Ok(true)
 }
 
@@ -302,7 +302,7 @@ pub async fn routine_run(
     else {
         return Ok(None);
     };
-    event(tx, Kind::Routine, id.0).await?;
+    event(tx, id.0).await?;
     Ok(Some((row.get(0), row.get(1))))
 }
 

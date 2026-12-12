@@ -8,10 +8,11 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{
-    Claim, Kind, MachineId, RunId, TaskId, TaskNeeds, emit, event, exec, exec_hit, lock, query_map,
+    Claim, Kind, RunId, TaskId, TaskNeeds, emit, event, exec, exec_hit, lock, query_map,
     query_opt_col,
 };
 use crate::goals::node_tools;
+use crate::nodes::MachineId;
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -672,4 +673,12 @@ pub async fn run_notes_hand(
 ) -> Result<Vec<(Uuid, String)>, StoreError> {
     lock(tx).await?;
     query_map(tx, NOTE_HAND, &[&runs], |row| (row.get(0), row.get(1))).await
+}
+
+const RUNS_RUNNING: &str =
+    "SELECT node_id, gpu FROM goals.runs WHERE state = 'running' AND node_id IS NOT NULL";
+
+/// The runs running now: the node each runs on and the GPU it holds. The node registry reads its nodes' load here.
+pub async fn runs_running(tx: &Transaction<'_>) -> Result<Vec<(Uuid, Option<i64>)>, StoreError> {
+    query_map(tx, RUNS_RUNNING, &[], |r| (r.get(0), r.get(1))).await
 }

@@ -74,6 +74,9 @@ type Embedder = Box<dyn Fn(&str) -> Embed + Send>;
 struct Shared {
     catalog: Arc<Mutex<Option<Vec<Listed>>>>,
     embedder: Arc<Mutex<Option<Embedder>>>,
+    /// The `usage` object every vector reply carries; none when unset.
+    embedding_usage: Arc<Mutex<Option<Value>>>,
+    embedding_requests: Arc<Mutex<Vec<Request>>>,
     requests: Arc<Mutex<Vec<Request>>>,
     written: Arc<AtomicUsize>,
     held: Arc<Mutex<Vec<TcpStream>>>,
@@ -150,6 +153,13 @@ impl Magpie {
     pub fn embeddings_each(&self, embedder: impl Fn(&str) -> Embed + Send + 'static) {
         *self.shared.embedder.lock().unwrap() = Some(Box::new(embedder));
     }
+    pub fn embedding_usage(&self, usage: Value) {
+        *self.shared.embedding_usage.lock().unwrap() = Some(usage);
+    }
+    /// Every `/embeddings` request, answered or failed, in the order it came.
+    pub fn embedding_requests(&self) -> Vec<Request> {
+        self.shared.embedding_requests.lock().unwrap().clone()
+    }
     pub fn base_url(&self) -> String {
         format!("http://{}/v1", self.address)
     }
@@ -171,7 +181,9 @@ fn handle_conn(
         return;
     };
     if req.path.ends_with("/embeddings") {
-        let _ = write_reply(socket, embedded(&state.embedder, &req));
+        state.embedding_requests.lock().unwrap().push(req.clone());
+        let usage = state.embedding_usage.lock().unwrap().clone();
+        let _ = write_reply(socket, embedded(&state.embedder, usage, &req));
         return;
     }
     if let Some(reply) = models_reply(&req.path, &state.catalog, later) {
@@ -232,7 +244,7 @@ fn models_reply(
     (!ok).then(|| err_reply(404, "models unread"))
 }
 
-fn embedded(embedder: &Mutex<Option<Embedder>>, request: &Request) -> Reply {
+fn embedded(embedder: &Mutex<Option<Embedder>>, usage: Option<Value>, request: &Request) -> Reply {
     let guard = embedder.lock().unwrap();
     let Some(embedder) = guard.as_ref() else {
         return err_reply(404, "no embeddings");
@@ -254,7 +266,11 @@ fn embedded(embedder: &Mutex<Option<Embedder>>, request: &Request) -> Reply {
             Embed::Unknown => return err_reply(404, "magpie knows no model"),
         }
     }
-    Reply::Status(200, json!({"data": data}).to_string())
+    let mut body = json!({"data": data});
+    if let Some(usage) = usage {
+        body["usage"] = usage;
+    }
+    Reply::Status(200, body.to_string())
 }
 
 fn read_request(socket: TcpStream) -> io::Result<(TcpStream, Request)> {

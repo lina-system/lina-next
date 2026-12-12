@@ -209,6 +209,47 @@ async fn a_subagent_that_repeats_a_call_no_gate_sees_ends_the_turn() {
     }
 }
 
+/// The core is slow to read the engine while a subagent repeats a call no gate sees: each subagent request leaves a row of
+/// `public.model_calls`, written as the core reads the engine, so with that table locked the core reads nothing more. The
+/// subagent waits for the count of each call, so it is asked once for each call up to the fifth, which ends the turn,
+/// and no more (lina#844).
+#[tokio::test]
+async fn a_subagent_waits_for_the_core_to_count_the_calls_it_repeats() {
+    let db = alpha_db("talk_repeat_sub_slow_core");
+    let (first, on_first) = std::sync::mpsc::channel();
+    let m = Magpie::answering(move |req| {
+        let done = results(&req.body).len();
+        if subagent(req) {
+            let _ = first.send(());
+            return call1(&format!("sub_{done}"), "no_such_tool", json!({"x": 1}));
+        }
+        if done == 0 {
+            one_helper()
+        } else {
+            says("Done.")
+        }
+    });
+    let core = Core::start(&db, &m);
+    let mut slow = owner(&db).await;
+    let said = say(&core, "Have a helper look.");
+    let slowed = async {
+        let asked = tokio::task::spawn_blocking(move || on_first.recv_timeout(WAIT))
+            .await
+            .unwrap();
+        asked.expect("the subagent is asked");
+        let lock = slow.transaction().await.unwrap();
+        lock.batch_execute("LOCK TABLE public.model_calls IN EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        lock.commit().await.unwrap();
+    };
+    let (frames, ()) = tokio::join!(said, slowed);
+    ended_as_repeated(&db, &frames, "no_such_tool").await;
+    let asked = m.requests().iter().filter(|r| subagent(r)).count();
+    assert_eq!(asked, 5, "the subagent is asked {asked} times");
+}
+
 #[tokio::test]
 async fn an_unknown_tool_called_the_same_way_again_and_again_ends_the_turn() {
     let db = alpha_db("talk_repeat_unknown");

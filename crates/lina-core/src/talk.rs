@@ -1,7 +1,9 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
+pub(crate) mod attempts;
 pub(crate) mod awaiting;
 mod compact;
+pub(crate) mod desk_notice;
 pub mod failure;
 pub(crate) mod frames;
 pub(crate) mod history;
@@ -22,8 +24,8 @@ pub(crate) mod tool_notice;
 
 pub(crate) use notice::notice_reference;
 pub use notice::{
-    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_read, notice_say,
-    notices_owed, notices_read_through,
+    Notice, NoticeId, NoticeOwed, NoticeRead, Reference, notice_add, notice_desk_saved,
+    notice_read, notice_say, notices_owed, notices_read_through,
 };
 
 use std::path::PathBuf;
@@ -100,6 +102,8 @@ pub(crate) enum Seen {
 pub(crate) enum Admission {
     Admitted(Turn),
     UnknownAgent,
+    /// The message tries again one this conversation does not hold as the person's.
+    UnknownRetry,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,6 +148,10 @@ pub(crate) fn uid(agent: &AgentId) -> String {
 }
 
 /// Opening message uid of turn `id`, used so steers can name the message before storage.
+/// The person's message of this conversation a new try names by its client id (crate::talk::attempts).
+const RETRIED: &str = "SELECT message_id FROM talk.messages
+    WHERE agent_id = $1 AND uid = $2 AND conversation_id = $3 AND role = 'user' AND speaker = 'owner'";
+
 pub(crate) fn opening(agent: &AgentId, id: Uuid) -> String {
     format!("agent:{}:{}", agent.as_str(), id.simple())
 }
@@ -276,7 +284,7 @@ impl<'a> Said<'a> {
 }
 
 pub(crate) fn pointing(item: Option<Uuid>) -> Option<Value> {
-    item.map(|item| json!({"ref": Pointer { kind: PointerKind::Item, id: item.to_string() }}))
+    item.map(|item| json!({"ref": Pointer::to(PointerKind::Item, item.to_string())}))
 }
 
 pub(crate) async fn queue_turn(
@@ -439,6 +447,7 @@ pub(crate) async fn admit(
     target: Target,
     id: Uuid,
     input: &Input,
+    retry_of: Option<Uuid>,
 ) -> Result<Admission, StoreError> {
     store
         .scoped(agent, async |tx| {
@@ -449,9 +458,31 @@ pub(crate) async fn admit(
                 Some(c) => c,
                 None => app_conversation(tx, agent, &row).await?,
             };
+            let retried = match retry_of {
+                Some(earlier) => {
+                    let found = tx
+                        .query_opt(
+                            RETRIED,
+                            &[
+                                &agent.as_str(),
+                                &opening(agent, earlier),
+                                &conversation.to_string(),
+                            ],
+                        )
+                        .await?;
+                    match found {
+                        Some(row) => Some(row.get::<_, i64>(0)),
+                        None => return Ok(Admission::UnknownRetry),
+                    }
+                }
+                None => None,
+            };
             // Settle open questions before locking the conversation (goals mutations take the events lock first).
             let went = todo::heard(tx, conversation, target.item, input.words()).await?;
-            let native = pointing(target.item);
+            let mut native = pointing(target.item);
+            if let Some(earlier) = retried {
+                native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
+            }
             let turn = match goal::of_conversation(tx, conversation).await? {
                 Some(goal) => goal::admit_words(tx, &goal, &row, id, input, native).await?,
                 None => {

@@ -587,7 +587,7 @@ export interface components {
         };
         PurposeUsage: components["schemas"]["UsageSums"] & {
             /** @enum {string} */
-            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison";
+            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe";
         };
         PushKey: {
             enabled: boolean;
@@ -834,6 +834,11 @@ export interface components {
             /** @enum {boolean} */
             ok: true;
         };
+        UsageCounts: {
+            month: number;
+            today: number;
+            week: number;
+        };
         UsageRow: {
             account?: string | null;
             costUsd: number | null;
@@ -843,9 +848,12 @@ export interface components {
             requests: number | null;
             tokens: components["schemas"]["UsageTokens"];
         };
+        /** @description Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls those tokens leave out. `unmeasured` calls answered with no token count; `failed` calls did not answer. The tokens are the whole spend only when both are zero. */
         UsageSums: {
+            failed: components["schemas"]["UsageCounts"];
             month: number;
             today: number;
+            unmeasured: components["schemas"]["UsageCounts"];
             week: number;
         };
         UsageTokens: {

@@ -108,7 +108,7 @@ pub enum Stop {
 
 #[rustfmt::skip]
 enum Order {
-    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold,
+    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String),
     ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>), End(End),
 }
 
@@ -129,6 +129,8 @@ impl Handle {
     pub fn retry(&self) { let _ = self.commands.send(Order::Retry(None)); }
     pub fn retry_without_images(&self) { let _ = self.commands.send(Order::Retry(Some(false))); }
     pub fn hold(&self) { let _ = self.commands.send(Order::Hold); }
+    /// Sent on the same queue as `hold`, so a hold for the count that ends the turn reaches the engine first.
+    pub fn counted(&self, id: String) { let _ = self.commands.send(Order::Counted(id)); }
     pub fn stop(&self) { self.stop_with(Stop::Whole); }
     pub fn stop_to_sent(&self) { self.stop_with(Stop::ToSent); }
     fn stop_with(&self, stop: Stop) {
@@ -350,6 +352,7 @@ async fn run_pump(
                 Some(Order::Stop) => session.stop(),
                 Some(Order::Retry(images)) => session.retry(images),
                 Some(Order::Hold) => session.hold(),
+                Some(Order::Counted(id)) => session.counted(id),
                 Some(Order::ToolResult(id, text, err, note)) => session.tool_result(id, text, err, note),
                 Some(Order::Verdict(id, verdict, note)) => session.verdict(id, verdict, note),
                 Some(Order::End(end)) => session.fail(end),

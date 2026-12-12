@@ -7,6 +7,18 @@ use tokio_postgres::types::Json;
 use crate::forge::{BRAIN, Forge, ForgeError};
 use crate::store::{Store, StoreError};
 
+macro_rules! area_records {
+    ($area:literal) => {
+        concat!("(SELECT p.path, l.line_id, l.text FROM memory.pages p
+            JOIN memory.lines l ON l.page_slug = p.slug AND l.agent_id = '*' AND l.in_file
+                AND l.grade = 'owner' AND l.state = 'current'
+            WHERE p.path = 'areas/area-' || encode(sha256(convert_to(", $area, ", 'UTF8')), 'hex') || '.md'
+                AND p.agent_id = '*' AND p.type = 'concept' AND p.title = normalize(", $area, ", NFC)
+                AND EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = l.line_id AND s.agent_id = '*'))")
+    };
+}
+pub(crate) use area_records;
+
 const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*'";
 
 #[derive(Debug, thiserror::Error)]

@@ -10,9 +10,10 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Days, NaiveDate, Timelike as _, Utc};
 use chrono_tz::Tz;
 use lina_core::goals::{
-    self, Check, EndedBy, Filter, GoalId, MachineId, NewRun, NewTask, NewTodo, OpenedBy, Reading,
-    RunId, Same, StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
+    self, Check, EndedBy, Filter, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, RunId, Same,
+    StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
 };
+use lina_core::nodes::{self, MachineId};
 use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::push;
 use lina_core::settings::{self, SettingsEdit, SettingsWrite};
@@ -777,15 +778,15 @@ async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
 }
 
 async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
-    let g = |index, memory| goals::Gpu { index, memory };
+    let g = |index, memory| nodes::Gpu { index, memory };
     let gpus = vec![g(0, 4000), g(1, 16_000)];
-    let facts = goals::Facts {
-        os: goals::Os::Linux,
+    let facts = nodes::Facts {
+        os: nodes::Os::Linux,
         arch: "x86_64".into(),
         cpus: 32,
         memory: 128_000,
         gpus,
-        permissions: goals::Permissions::default(),
+        permissions: nodes::Permissions::default(),
         unconfined: vec![],
         user_setup: vec![],
         slots: 1,
@@ -795,10 +796,10 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         hostname: String::new(),
     };
     shared(s, async |tx| {
-        goals::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
+        nodes::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
         let tok = format!("synthetic-token-{name}");
-        let m = goals::machine_join(tx, name, &tok).await?.unwrap();
-        goals::machine_seen(tx, m, tools, &facts).await?;
+        let m = nodes::machine_join(tx, name, &tok).await?.unwrap();
+        nodes::machine_seen(tx, m, tools, &facts).await?;
         Ok(m)
     })
     .await
@@ -1130,8 +1131,8 @@ async fn secret_queued(s: &Store, secrets: Vec<secrets::Entry>) -> RunId {
 async fn box_machine(s: &Store) -> String {
     let token = "synthetic-token-box".to_owned();
     shared(s, async |tx| {
-        goals::machine_invite(tx, "box", &AgentId::new(AGENT), "box", LEASE).await?;
-        goals::machine_join(tx, "box", &token).await
+        nodes::machine_invite(tx, "box", &AgentId::new(AGENT), "box", LEASE).await?;
+        nodes::machine_join(tx, "box", &token).await
     })
     .await;
     token
@@ -1200,24 +1201,31 @@ async fn planning_secrets_requires_vault_and_valid_items() {
 }
 
 #[tokio::test]
-async fn claims_deliver_secrets_or_fail_unverified_when_unreadable() {
+async fn claims_deliver_secrets_in_variables_or_fail_unverified_when_unreadable_or_asked_as_a_file()
+{
     let fields: &[(&str, &str)] = &[("password", MAIL_PW), ("key", "-----a-key-----")];
     let env = ClaimEnv::start("task_secrets_claim", &[("mail", fields)]).await;
-    let q = vec![mail_pw(), entry("mail", "key", "MAIL_KEY_FILE", true)];
-    let run_id = env.queued(q).await;
+    let run_id = env.queued(vec![mail_pw()]).await;
 
     let given = env.poll().await;
     assert!(given["run"] == json!(run_id.0));
-    let (pw64, key64) = (STANDARD.encode(MAIL_PW), STANDARD.encode("-----a-key-----"));
-    let want = json!([
-        {"item": "mail", "env": "MAIL_PASSWORD", "file": false, "value": pw64},
-        {"item": "mail", "env": "MAIL_KEY_FILE", "file": true, "value": key64},
-    ]);
+    let pw64 = STANDARD.encode(MAIL_PW);
+    // `file` stays in the answer, false, for nodes that require it (#843).
+    let want = json!([{"item": "mail", "env": "MAIL_PASSWORD", "file": false, "value": pw64}]);
     assert!(given["secrets"] == want);
     let u = env.uses().await;
     let item = &u[0].2;
     let r = run_id.0;
-    assert!(!item.is_empty() && u == [use_row(item, "password", r), use_row(item, "key", r)]);
+    assert!(!item.is_empty() && u == [use_row(item, "password", r)]);
+
+    let asks_a_file = env
+        .queued(vec![mail_pw(), entry("mail", "key", "MAIL_KEY_FILE", true)])
+        .await;
+    assert!(env.poll().await == Value::Null);
+    let (state, cause, ..) = env.run(asks_a_file).await;
+    let refused = "secrets: \"mail\" is asked for as a file in MAIL_KEY_FILE, and a run is given values only in variables; it did not start";
+    assert!((state.as_str(), cause.as_deref()) == ("unverified", Some(refused)));
+    assert!(env.uses().await == u);
 
     let it: &[(&str, &[(&str, &str)])] = &[
         ("mail", &[("password", MAIL_PW)]),
@@ -1236,6 +1244,66 @@ async fn claims_deliver_secrets_or_fail_unverified_when_unreadable() {
         assert!((state.as_str(), cause.as_deref()) == ("unverified", Some(exp)));
     }
     assert!(e2.uses().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_part_that_asks_for_a_file_ends_unstarted_once_and_its_session_reads_why() {
+    let (db, s) = store("task_secrets_file_session").await;
+    let (goal, _, _) = open_goal(&s, "Sign in", "do it", &[]).await;
+    let v = vault(&[("mail", &[("password", MAIL_PW), ("key", "-----a-key-----")])]).await;
+    let mail = json!([
+        {"item": "mail", "field": "password", "env": "MAIL_PASSWORD"},
+        {"item": "mail", "field": "key", "env": "MAIL_KEY_FILE", "file": true},
+    ]);
+    let replies = vec![
+        secret_plan(secret_task(None, mail)),
+        ("goal", text("Task 1 is planned.")),
+        (
+            "goal",
+            next_call(
+                "verify",
+                json!({"task": 1, "verdict": "reject", "note": "It asks for the key as a file."}),
+            ),
+        ),
+        ("goal", text("Task 1 needs the key in a variable.")),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let token = box_machine(&s).await;
+    let core = serve_core("task_secrets_file_session", &db, &m, Some(v), true).await;
+    wait_goal(&m, 2).await;
+    let runs = async || -> Vec<(Uuid, String, Option<String>)> {
+        let sql = "SELECT r.run_id, r.state, r.cause FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1";
+        q_all(&s, sql, &[&goal.0], |r: &Row| {
+            (r.get(0), r.get(1), r.get(2))
+        })
+        .await
+    };
+    until("a queued run", async || runs().await.len() == 1).await;
+    assert!(poll(&core, &token).await == Value::Null);
+
+    let refused = "secrets: \"mail\" is asked for as a file in MAIL_KEY_FILE, and a run is given values only in variables; it did not start";
+    wait_goal(&m, 3).await;
+    let told = asked(&m, "goal")[2].body.to_string();
+    assert!(told.contains(&refused.replace('"', "\\\"")), "{told}");
+    // The session rejects the run; nothing queues the task again, and no later poll hands it out.
+    wait_goal(&m, 4).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(poll(&core, &token).await == Value::Null);
+    let ran = runs().await;
+    let rejected = Some("It asks for the key as a file.");
+    assert!(
+        ran.len() == 1 && ran[0].1 == "rejected" && ran[0].2.as_deref() == rejected,
+        "{ran:?}"
+    );
+    // Each later wake of the session still counts the one run: none was queued again.
+    let later = asked(&m, "goal").split_off(4);
+    assert!(
+        !later.is_empty()
+            && later
+                .iter()
+                .all(|r| r.body.to_string().contains("Limits used: 1 of 40 runs"))
+    );
+    assert!(uses(&s).await.is_empty());
 }
 
 #[tokio::test]
@@ -1669,7 +1737,7 @@ async fn a_held_judgement_is_shown_by_the_pass_once_its_goals_other_task_has_end
     let agent = AgentId::new(AGENT);
     let lease = Duration::from_secs(60);
     let cl = shared(&s, async |tx| {
-        let mc = goals::machine_invite(tx, "bench", &agent, "bench", lease)
+        let mc = nodes::machine_invite(tx, "bench", &agent, "bench", lease)
             .await?
             .unwrap();
         goals::run_claim(tx, mc, &["claude".to_owned()], &[], lease).await

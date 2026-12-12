@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
     Agent, CommandEnv, Effort, FromEngine, McpServer, Model, Open, Outcome, Subagents, Tier,
-    ToEngine, Tool, Transport, Verdict, When, decode,
+    ToEngine, Tool, ToolLoadMode, Transport, Verdict, When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -41,6 +41,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     name: "search".into(),
                     description: "Searches the notes.".into(),
                     parameters: json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}),
+                    load_mode: ToolLoadMode::Essential,
                 }],
                 models: vec![Model {
                     id: "example-large".into(),
@@ -64,6 +65,8 @@ fn core_frame(kind: &str) -> ToEngine {
                             env: BTreeMap::from([("NOTES_DIR".into(), "/srv/notes".into())]),
                         },
                         timeout_ms: Some(10_000),
+                        load_mode: ToolLoadMode::Discoverable,
+                        tool_modes: BTreeMap::from([("find".into(), ToolLoadMode::Essential)]),
                     },
                     McpServer {
                         name: "tracker".into(),
@@ -75,6 +78,8 @@ fn core_frame(kind: &str) -> ToEngine {
                             )]),
                         },
                         timeout_ms: None,
+                        load_mode: ToolLoadMode::Discoverable,
+                        tool_modes: BTreeMap::new(),
                     },
                 ],
                 tool_limit: 60,
@@ -290,6 +295,10 @@ async fn a_turn_crosses_and_the_session_serves_the_next() {
         assert_eq!(opened["type"], "open");
         assert_eq!(opened["system_prompt"], "You are the build helper.");
         assert_eq!(opened["tools"][0]["name"], "search");
+        assert_eq!(opened["tools"][0]["load_mode"], "essential");
+        assert_eq!(opened["mcp_servers"][0]["tool_modes"]["find"], "essential");
+        assert_eq!(opened["mcp_servers"][1]["load_mode"], "discoverable");
+        assert!(opened["mcp_servers"][1].get("tool_modes").is_none());
         assert_eq!(opened["models"][0]["base_url"], "http://127.0.0.1:4000/v1");
         assert_eq!(opened["model"], "example-large");
         for answer in ["passed", "still passes"] {

@@ -32,8 +32,10 @@ fn called(name: &str, server: &str) -> Vec<String> {
 }
 
 fn offered(body: &Value) -> Vec<&str> {
-    tool_names(body)
-        .into_iter()
+    let names = tool_names(body);
+    assert!(!names.iter().any(|name| name.starts_with("mcp__")));
+    tool_desc(body, "tool_search")
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|n| n.starts_with("mcp__"))
         .collect()
 }
@@ -83,18 +85,31 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
         let (_db, m, core, _) = setup_mcp(
             "mcp_servers_full",
             srv,
-            calling("echo", json!({"text": "from the fixture"})).into(),
+            rs! {
+                call1("find_echo", "tool_search", json!({"query": "mcp__fixture_echo"})),
+                call1("call_echo", "mcp__fixture_echo", json!({"text": "from the fixture"})),
+                call1("call_shift", "mcp__fixture_shift", json!({})),
+                call1("find_new", "tool_search", json!({"query": "mcp__fixture_fresh"})),
+                says("Done.")
+            },
             true,
         );
         say(&core, "Echo it.").await;
         let sent = m.requests();
         assert!(
             offered(&sent[0].body).contains(&"mcp__fixture_echo")
-                && tool_res(&sent[1].body).contains("echo: from the fixture")
+                && parsed(&m, "find_echo")["name"] == "mcp__fixture_echo"
+                && tool_res(&sent[2].body).contains("echo: from the fixture")
+                && tool_res(&sent[3].body).contains("shifted")
+                && parsed(&m, "find_new")["matches"] == json!([])
         );
+        assert!(offered(&sent[0].body).contains(&"mcp__fixture_shift"));
         assert!(
-            called("mcp_servers_full", "fixture") == ["echo"] && on_person(&core).await.is_empty()
+            sent.iter()
+                .all(|r| r.body["tools"] == sent[0].body["tools"])
         );
+        assert_eq!(called("mcp_servers_full", "fixture"), ["echo", "shift"]);
+        assert!(on_person(&core).await.is_empty());
     }
     // 2. Untrusted server cards call and masks secrets, warns on spend_limit.
     {
@@ -200,4 +215,54 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
             .collect();
         assert!(about == [line] && fs::read(h.join("mcp.json")).unwrap() == before);
     }
+}
+
+#[tokio::test]
+async fn an_external_tool_named_tool_search_still_requires_approval() {
+    let id = "mcp_lookup_name";
+    let srv = json!({"fixture": fixture(id, "fixture", json!({"trust": "untrusted"}))});
+    let external = "mcp__fixture_tool_search";
+    let replies = rs! {
+        call1("find", "tool_search", json!({"query": external})),
+        call1("external", external, json!({"query": "notes"})),
+        says("Waiting.")
+    };
+    let (_db, m, core, _) = setup_mcp(id, srv, replies, true);
+    done(&say(&core, "Look for notes.").await);
+    assert_eq!(parsed(&m, "find")["name"], external);
+    assert!(result(&m, "external").contains(CARD));
+    assert_eq!(on_person(&core).await.len(), 1);
+    assert!(called(id, "fixture").is_empty());
+}
+
+#[tokio::test]
+async fn a_subagent_started_after_a_server_changes_its_list_sees_the_original_catalog() {
+    let id = "mcp_lookup_shift";
+    let db = alpha_db(id);
+    db.lina_core(&["agent", "set", "alpha", "--mcp-servers", "fixture"]);
+    let home = mcp_home(id, json!({"fixture": fixture(id, "fixture", json!({}))}));
+    let m = Magpie::answering(|req| match (subagent(req), results(&req.body).len()) {
+        (false, 0) => call1("shift", "mcp__fixture_shift", json!({})),
+        (false, 1) => call1(
+            "delegate",
+            "task",
+            json!({"context": "Read the list.", "tasks": [{"task": "Find the tool.", "solutionSpace": "one look", "name": "Look"}]}),
+        ),
+        (true, 0) => call1("find", "tool_search", json!({"query":"mcp__fixture_shift"})),
+        _ => says("Done."),
+    });
+    let core = core_at(&db, &m, &home);
+    done(&say(&core, "Check the list.").await);
+    let sent = m.requests();
+    let child: Vec<_> = sent.iter().filter(|r| subagent(r)).collect();
+    assert_eq!(child.len(), 2);
+    assert_eq!(
+        result_of(&child[1].body, "find")["name"],
+        "mcp__fixture_shift"
+    );
+    assert!(
+        sent.iter()
+            .all(|r| r.body["tools"] == sent[0].body["tools"])
+    );
+    assert_eq!(called(id, "fixture"), ["shift"]);
 }

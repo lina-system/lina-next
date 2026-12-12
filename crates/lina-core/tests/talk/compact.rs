@@ -231,7 +231,7 @@ async fn compaction_triggers_and_refusals() {
         let f = say(&core, "A first request.").await;
         ev_is(&f, "talk.started run.started error done");
         assert!(f0(&f, "error")["cause"] == "refused");
-        has! { &db_one::<String>(&db, "SELECT error FROM talk.turns").await; "maximum context length exceeded" };
+        has! { &db_one::<String>(&db, "SELECT error FROM talk.turns").await; "HTTP 400: the provider refused the request as too long" };
         assert!(m.requests().len() == 1 && stored(&db).await.0 == ["failed"]);
         let row = db_row(
             &db,

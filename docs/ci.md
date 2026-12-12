@@ -15,7 +15,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 
 | Check | Source | Green when |
 | --- | --- | --- |
-| **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_release_migrations.py`, `check_agent_text.sh`, `check_arch_doc_links.py`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
+| **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_domain_boundaries.py` (known crossings in `.github/domain-boundary-allowlist.txt`; [Domain boundaries](#domain-boundaries)), `check_release_migrations.py`, `check_agent_text.sh`, `check_arch_doc_links.py`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_changelog.py` (edits to `CHANGELOG.md` require a change to `[workspace.package] version` in `Cargo.toml`), `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
 | **Rust tests (Linux)** | `ci.yml` | `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py --jobs 1` (fails on any `#[ignore]`). |
 | **Rust tests (macOS)** | `ci.yml` | `cargo test --locked --package lina-core` on macOS (Homebrew Postgres with pgvector, no locale) when `helper/`, macOS paths, or `rust-toolchain.toml` change, on `dev-red-fix`, or on `dev` push. |
 | **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, or `.github/` change. |
@@ -58,6 +58,25 @@ The `dev` merge queue verifies every merge commit before it lands on `dev`, so `
 - Release notes and public text check: `node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md`.
 - Release archives in `release.yml`: `lina-server-<version>-linux-x86_64.tar.gz` and `lina-server-<version>-linux-arm64.tar.gz` (`lina-core`, `lina-node`, `lina-telegram`, `lina-engine`, `install.sh`, `lina-server.service`, `app/`, `skills/`, `store/`, `licenses/`, laid out by `scripts/release/pack_server.sh`) and `lina-engine-<version>-macos-arm64.tar.gz` (`lina-engine`, `licenses/`), plus `SHA256SUMS` and build provenance attestations.
 - `Install (linux-x86_64)` and `Install (linux-arm64)` in `release.yml` are not among the required checks. Each runs `scripts/release/check_install.sh` on the archives that run built: the install command on a clean machine, a first answered message, and a second run that changes nothing. The release page needs both. A pull request that changes `services/server/`, the store's `compose.yaml` or `initdb/`, or `scripts/release/` runs the Release workflow.
+
+## Domain boundaries
+
+`scripts/ci/check_domain_boundaries.py` holds the core domain rules of [ARCHITECTURE.md](../ARCHITECTURE.md#core-domains) in `lina-core`:
+
+- **Directions.** Production code under `crates/lina-core/src/<domain>` names another domain (`crate::<domain>::…`) only along an arrow: `talk` uses `goals`, `memory`, `world` and `permissions`; `goals` uses `memory`, `world` and `permissions`; `memory` and `world` use `permissions`. `world → permissions` has no arrow in the diagram; it is allowed because every risky call passes `permissions` first.
+- **Schemas.** An SQL string in a domain's production code names tables, views and functions of its own schema and `public` only, also along an arrow, and the check tells reads, writes and function calls apart.
+- **Platform modules.** A shared-platform module that holds its own tables (`PLATFORM` in the script: `crates/lina-core/src/scheduler`, owning `public.routines` and `public.fires`, and the node registry `crates/lina-core/src/nodes.rs`, owning `public.nodes` and `public.node_asks`) is bound by no arrow and calls any domain's code, but its SQL names no domain's tables, and no other module's SQL names its tables. It adds no directions for platform code.
+- **Table placement.** Not in this script: `memory_suite::migrate` runs every migration on a real store and requires the event stream, model ledger, settings, push, scheduler and node tables in `public`. Only Postgres knows which statements of a migration ran.
+
+A crossing is known by its file, its rule and its target (a `crate::` path or a schema-qualified object), and an SQL crossing also by how many string literals name it, so moving lines changes nothing. `.github/domain-boundary-allowlist.txt` lists the crossings that were already there. The check fails on a crossing the list lacks or exceeds, even when another one is removed in the same change, and on a listed crossing the code no longer has: `--shrink` drops it, so a removed crossing cannot come back. A moved file is a new path, and its lines move with it.
+
+Not checked, and why:
+
+- Code outside the five domain modules (`tools`, `serve`, `wire`, `forge`, `voice` and the rest) names domain tables directly. ARCHITECTURE.md gives these modules no direction yet.
+- Database function bodies. A function moved with `ALTER FUNCTION … SET SCHEMA` keeps its old text, so only a migrated database holds its final body.
+- Whether a migration statement ran. SQL strings are matched against everything a migration creates, renames or moves into a domain schema, read from the migration text whether or not it ran. A name that never existed only widens that list; the list only tells SQL from prose such as `talk.md`.
+- SQL assembled at run time, and test code (`#[cfg(test)]` items, `tests.rs`, `tests/` folders). The core sets no `search_path`, so its SQL names every schema.
+- A domain that reaches another through a module outside the domains that re-exports it.
 
 ## Anti-slop lint rules
 

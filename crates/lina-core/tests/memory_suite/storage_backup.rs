@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::SystemTime;
@@ -8,7 +9,7 @@ use lina_core::goals::{self, GoalId};
 use lina_core::store::AgentId;
 use uuid::Uuid;
 
-use crate::{cli_ok, git_cfg, owner_cli, set_agents, store, support, tmp_dir};
+use crate::{cli_err, cli_ok, git_cfg, lina_cli, owner_cli, set_agents, store, support, tmp_dir};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     git_cfg(dir, &[], args)
@@ -139,4 +140,96 @@ async fn a_backup_that_cannot_reach_the_forge_says_so_and_leaves_no_days_folder(
         "{said}"
     );
     eq! { names(&backups), [format!("{}.partial", today())] };
+}
+
+/// A `docker` that stands in for `docker exec --env PGPASSWORD <container> pg_dump ...`: it records its arguments and
+/// runs this machine's `pg_dump` against the test store, as the container's own would over its socket.
+fn fake_docker(dir: &Path, port: &str) {
+    let log = dir.join("docker.args");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n[ \"$1 $2 $3\" = 'exec --env PGPASSWORD' ] && [ \"$5\" = pg_dump ] && [ -n \"$PGPASSWORD\" ] || exit 97\nshift 5\nexec pg_dump --host 127.0.0.1 --port {port} \"$@\"\n",
+        log.display()
+    );
+    let path = dir.join("docker");
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn port(dsn: &str) -> &str {
+    dsn.split_whitespace()
+        .find_map(|pair| pair.strip_prefix("port="))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_backup_takes_the_dump_in_the_store_container_when_asked() {
+    let db = support::database("storage_backup_container");
+    open_album(&db).await;
+    let (forge, backups, bin) = (
+        tmp_dir("storage_backup_container_forge"),
+        tmp_dir("storage_backup_container_folder"),
+        tmp_dir("storage_backup_container_bin"),
+    );
+    repo(&forge, "album");
+    repo(&forge, "inbox");
+    let dsn = db.owner_dsn();
+    fake_docker(&bin, port(&dsn));
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let url = format!("file://{}/{{repo}}.git", forge.display());
+    cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn), ("PATH", &path)],
+        &[
+            "storage",
+            "backup",
+            backups.to_str().unwrap(),
+            "--forge",
+            &url,
+            "--store-container",
+            "lina-server-db-1",
+        ],
+    ));
+    let args = fs::read_to_string(bin.join("docker.args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    eq! { args[..5], ["exec", "--env", "PGPASSWORD", "lina-server-db-1", "pg_dump"] };
+    // The DSN's host and port are this machine's, not the container's.
+    assert!(
+        !args.contains(&"--host") && !args.contains(&"--port") && !args.contains(&"--file"),
+        "{args:?}"
+    );
+    let day = backups.join(today().to_string());
+    eq! { names(&day), ["album.bundle", "db.dump", "inbox.bundle"] };
+    let listed = Command::new("pg_restore")
+        .arg("--list")
+        .arg(day.join("db.dump"))
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success()
+            && String::from_utf8_lossy(&listed.stdout).contains("TABLE DATA goals goals")
+    );
+}
+
+#[tokio::test]
+async fn a_backup_with_no_pg_dump_here_says_to_name_the_store_container() {
+    let db = support::database("storage_backup_no_pg_dump");
+    let (forge, backups, bin) = (
+        tmp_dir("storage_backup_no_pg_dump_forge"),
+        tmp_dir("storage_backup_no_pg_dump_folder"),
+        tmp_dir("storage_backup_no_pg_dump_bin"),
+    );
+    let url = format!("file://{}/{{repo}}.git", forge.display());
+    let said = cli_err(&lina_cli(
+        &[
+            ("LINA_STORE_OWNER_DSN", &db.owner_dsn()),
+            ("PATH", bin.to_str().unwrap()),
+        ],
+        &[
+            "storage",
+            "backup",
+            backups.to_str().unwrap(),
+            "--forge",
+            &url,
+        ],
+    ));
+    eq! { said.trim_end(), "lina-core: pg_dump is not on this machine: pass --store-container <the store's container> to take the dump there" };
 }

@@ -1,19 +1,23 @@
-//! Nodes: hashed invite codes/tokens, polls, failing tools, and asks.
+//! The node registry, part of the shared core platform (ARCHITECTURE.md, core domain rules): hashed invite codes and
+//! tokens, polls, reported tools and facts, failing tools, sign-in and restart asks, and the node list. It owns
+//! `public.nodes` and `public.node_asks`, and reaches a domain only through that domain's code. Which node a run goes
+//! to is goals' dispatch (`goals::run_claim`).
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{
-    Kind, MachineId, event, exec, exec_hit, lock, lock_exec_event, query_col, query_opt_col,
-};
+use serde::Serialize;
+use tokio_postgres::types::ToSql;
+
+use crate::events;
+use crate::goals;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{Notice, notice_add};
 
-const ASKED_OF: &str = "SELECT m.node_id,
-        EXISTS (SELECT 1 FROM goals.runs r WHERE r.node_id = m.node_id AND r.state = 'running'),
-        jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
+const ASKED_OF: &str =
+    "SELECT m.node_id, jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
     FROM public.nodes m WHERE m.name = $1 AND m.removed_at IS NULL";
 const ASK: &str =
     "INSERT INTO public.node_asks (ask_id, node_id, action, target) VALUES ($1, $2, $3, $4)
@@ -218,22 +222,21 @@ pub async fn machine_invite(
     valid: Duration,
 ) -> Result<Option<MachineId>, StoreError> {
     lock(tx).await?;
-    let Some(machine) = query_opt_col(
-        tx,
-        INVITE,
-        &[
-            &Uuid::new_v4(),
-            &name,
-            &keeper.as_str(),
-            &code,
-            &valid.as_secs_f64(),
-        ],
-    )
-    .await?
+    let params: [&(dyn ToSql + Sync); 5] = [
+        &Uuid::new_v4(),
+        &name,
+        &keeper.as_str(),
+        &code,
+        &valid.as_secs_f64(),
+    ];
+    let Some(machine) = tx
+        .query_opt(INVITE, &params)
+        .await?
+        .map(|r| r.get::<_, Uuid>(0))
     else {
         return Ok(None);
     };
-    event(tx, Kind::Machine, machine).await?;
+    event(tx, machine).await?;
     Ok(Some(MachineId(machine)))
 }
 
@@ -249,7 +252,7 @@ pub async fn machine_join(
     code: &str,
     token: &str,
 ) -> Result<Option<MachineId>, StoreError> {
-    if !valid_code(code) || !query_col::<bool>(tx, PENDING, &[&code]).await? {
+    if !valid_code(code) || !tx.query_one(PENDING, &[&code]).await?.get::<_, bool>(0) {
         return Ok(None);
     }
     lock(tx).await?;
@@ -257,7 +260,7 @@ pub async fn machine_join(
         return Ok(None);
     };
     let id = row.get(0);
-    event(tx, Kind::Machine, id).await?;
+    event(tx, id).await?;
     Ok(Some(MachineId(id)))
 }
 
@@ -279,10 +282,10 @@ pub async fn machine_seen(
     facts: &Facts,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
-    exec(tx, SEEN, &[&machine.0, &tools]).await?;
+    tx.execute(SEEN, &[&machine.0, &tools]).await?;
     let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
-    if exec_hit(tx, FACTS, &[&machine.0, &facts]).await? {
-        event(tx, Kind::Machine, machine.0).await?;
+    if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 {
+        event(tx, machine.0).await?;
     }
     Ok(())
 }
@@ -298,7 +301,7 @@ pub async fn machine_tools(
     let Some(row) = tx.query_opt(FAILING, &[&machine.0, &failing]).await? else {
         return Ok(());
     };
-    event(tx, Kind::Machine, machine.0).await?;
+    event(tx, machine.0).await?;
     let (name, keeper, began): (String, String, Value) = (row.get(0), row.get(1), row.get(2));
     if began.as_array().is_some_and(|tools| !tools.is_empty()) {
         let data = json!({"machine": name, "tools": began});
@@ -308,14 +311,23 @@ pub async fn machine_tools(
 }
 
 pub async fn machine_remove(tx: &Transaction<'_>, machine: MachineId) -> Result<bool, StoreError> {
-    lock_exec_event(tx, REMOVE, &[&machine.0], Kind::Machine, machine.0).await
+    lock(tx).await?;
+    if tx.execute(REMOVE, &[&machine.0]).await? == 0 {
+        return Ok(false);
+    }
+    event(tx, machine.0).await?;
+    Ok(true)
 }
 
 pub async fn machine_by_token(
     tx: &Transaction<'_>,
     token: &str,
 ) -> Result<Option<MachineId>, StoreError> {
-    Ok(query_opt_col(tx, BY_TOKEN, &[&token]).await?.map(MachineId))
+    Ok(tx
+        .query_opt(BY_TOKEN, &[&token])
+        .await?
+        .map(|r| r.get(0))
+        .map(MachineId))
 }
 
 pub async fn machine_ask(
@@ -328,16 +340,25 @@ pub async fn machine_ask(
     let Some(row) = tx.query_opt(ASKED_OF, &[&name, &target]).await? else {
         return Ok(Asked::NoMachine);
     };
-    let (machine, running, reported): (Uuid, bool, bool) = (row.get(0), row.get(1), row.get(2));
+    let (machine, reported): (Uuid, bool) = (row.get(0), row.get(1));
+    // Read after the lock, in the same transaction: a run cannot start or end on the node meanwhile.
+    let running = goals::runs_running(tx)
+        .await?
+        .iter()
+        .any(|(node, _)| *node == machine);
     match ask {
         Ask::Restart { .. } if running => return Ok(Asked::RunActive),
         Ask::SignIn { .. } if !reported => return Ok(Asked::NoTool),
         _ => {}
     }
-    if !exec_hit(tx, ASK, &[&Uuid::new_v4(), &machine, &action, &target]).await? {
+    if !(tx
+        .execute(ASK, &[&Uuid::new_v4(), &machine, &action, &target])
+        .await?
+        > 0)
+    {
         return Ok(Asked::Open);
     }
-    event(tx, Kind::Machine, machine).await?;
+    event(tx, machine).await?;
     Ok(Asked::Started)
 }
 
@@ -349,10 +370,14 @@ pub async fn machine_ask_end(
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
     let (action, target) = ask.row();
-    let Some(machine) = query_opt_col(tx, END, &[&name, &action, &target, &state]).await? else {
+    let Some(machine) = tx
+        .query_opt(END, &[&name, &action, &target, &state])
+        .await?
+        .map(|r| r.get(0))
+    else {
         return Ok(false);
     };
-    event(tx, Kind::Machine, machine).await?;
+    event(tx, machine).await?;
     Ok(true)
 }
 
@@ -375,4 +400,109 @@ mod tests {
             assert_eq!(valid_code(code), ok, "{code:?}");
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineId(pub Uuid);
+
+/// A node change reaches clients as before the registry left the goals domain: source `goals`, kind `machine`
+/// (`ChangeEvent` in docs/api/platform.yaml).
+const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', 'machine', $1)";
+
+/// Writers queue on the events lock before any row write, as every domain writer does.
+async fn lock(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    Ok(())
+}
+
+async fn event(tx: &Transaction<'_>, id: Uuid) -> Result<(), StoreError> {
+    tx.execute(EVENT, &[&id.to_string()]).await?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct Machine {
+    pub name: String,
+    pub keeper: String,
+    pub joined: bool,
+    #[serde(rename = "seenAt")]
+    pub seen_at: Option<i64>,
+    pub cap: i32,
+    pub running: i64,
+    pub tools: Value,
+    pub os: Option<String>,
+    pub arch: Option<String>,
+    pub cpus: Option<i32>,
+    pub memory: Option<i64>,
+    pub steady: Option<bool>,
+    #[serde(rename = "fastLink")]
+    pub fast_link: Option<bool>,
+    pub unconfined: Vec<String>,
+    #[serde(rename = "userSetup")]
+    pub user_setup: Vec<String>,
+    pub gpus: Value,
+}
+
+/// The nodes the person has, each with how many runs are running on it and which GPUs they hold: `$1` and `$2`
+/// name the node and the GPU of each running run (`goals::runs_running`).
+const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
+        floor(extract(epoch FROM m.seen_at))::bigint,
+        coalesce((m.facts->>'slots')::int, 0),
+        (SELECT count(*) FROM unnest($1::uuid[]) AS r(node) WHERE r.node = m.node_id),
+        CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
+            SELECT coalesce(json_agg(json_build_object(
+                'name', k,
+                'state', CASE WHEN m.failing ? k THEN 'failing' ELSE 'passing' END,
+                'failure', CASE WHEN m.failing ? k THEN json_build_object(
+                    'kind', m.failing->k->'kind', 'exitCode', m.failing->k->'exit_code',
+                    'tail', m.failing->k->'tail', 'since', m.failing->k->'since') END,
+                'signIn', (SELECT a.state FROM public.node_asks a
+                           WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
+                             AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1),
+                'signingIn', EXISTS (SELECT 1 FROM public.node_asks a
+                                     WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
+                                       AND a.ended_at IS NULL))
+                ORDER BY k), '[]')
+            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)) AS named(k))
+        ELSE '[]' END,
+        m.facts->>'os', m.facts->>'arch', (m.facts->>'cpus')::int, (m.facts->>'memory')::bigint,
+        (m.facts->>'steady')::boolean, (m.facts->>'fast_link')::boolean,
+        ARRAY(SELECT jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END)),
+        ARRAY(SELECT jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END)),
+        (SELECT coalesce(json_agg(json_build_object(
+                'index', g->'index', 'memory', g->'memory',
+                'busy', EXISTS (SELECT 1 FROM unnest($1::uuid[], $2::bigint[]) AS r(node, gpu)
+                                WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint))
+                ORDER BY (g->>'index')::bigint), '[]')
+            FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
+    FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
+
+pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
+    let (nodes, gpus): (Vec<Uuid>, Vec<Option<i64>>) =
+        goals::runs_running(tx).await?.into_iter().unzip();
+    let rows = tx.query(MACHINES, &[&nodes, &gpus]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| Machine {
+            name: r.get(0),
+            keeper: r.get(1),
+            joined: r.get(2),
+            seen_at: r.get(3),
+            cap: r.get(4),
+            running: r.get(5),
+            tools: r.get(6),
+            os: r.get(7),
+            arch: r.get(8),
+            cpus: r.get(9),
+            memory: r.get(10),
+            steady: r.get(11),
+            fast_link: r.get(12),
+            unconfined: r.get(13),
+            user_setup: r.get(14),
+            gpus: r.get(15),
+        })
+        .collect())
 }

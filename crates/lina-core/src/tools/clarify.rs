@@ -27,6 +27,7 @@ pub fn register(tools: &mut Tools) {
                 "yes": {"type": "string", "description": "With act: the choice that says yes"}
             }, "question"),
             step: Step::AskingThePerson,
+            step_of: None,
             preview: Box::new(|args| arg_str(args, "question").trim().lines().next().unwrap_or_default().chars().take(PREVIEW_CHARS).collect()),
             budget: None,
             ask: Box::new(|args| {

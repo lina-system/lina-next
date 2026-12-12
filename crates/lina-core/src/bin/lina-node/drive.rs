@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::PAUSE;
-use crate::folder::{Checkout, Folder, LOG, SECRETS, SetUp, note};
+use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
 };
@@ -260,26 +260,16 @@ struct Process {
     child: Child,
     group: Option<Pid>,
     log_from: u64,
-    secrets: Option<PathBuf>,
     copy: Option<JoinHandle<()>>,
     events: bool,
 }
 
-fn remove_secrets(dir: &Path, log: &File) {
-    if let Err(e) = secrets::remove(dir) {
-        note(log, format_args!("could not remove the run's secrets: {e}"));
-    }
-}
-
 impl Process {
-    async fn stop(&mut self, log: &File) {
+    async fn stop(&mut self) {
         kill_group(self.group, Signal::TERM);
         let _ = time::timeout(GRACE, self.child.wait()).await;
         kill_group(self.group, Signal::KILL);
         let _ = self.child.wait().await;
-        if let Some(dir) = self.secrets.take() {
-            remove_secrets(&dir, log);
-        }
         if let Some(copy) = self.copy.take() {
             // A descendant that left the process group may keep the pipe open forever.
             let _ = time::timeout(GRACE, copy).await;
@@ -510,12 +500,11 @@ fn failed(cause: Cause) -> Report {
 
 fn spawn_piped(
     mut command: Command,
-    secrets_dir: &Path,
     secrets: &[Handed],
     log: &File,
     result: Option<oneshot::Sender<()>>,
 ) -> io::Result<(Child, JoinHandle<()>)> {
-    secrets::hand(secrets_dir, secrets, &mut command)?;
+    secrets::hand(secrets, &mut command);
     let ((output, input), log) = (io::pipe()?, log.try_clone()?);
     command.stdout(input.try_clone()?).stderr(input);
     let child = command.spawn()?;
@@ -561,7 +550,7 @@ async fn start(
     }
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
-    let (mut child, secrets, copy) = if given.secrets.is_empty() && !events {
+    let (mut child, copy) = if given.secrets.is_empty() && !events {
         let out = folder.log.try_clone()?;
         (
             command
@@ -569,23 +558,15 @@ async fn start(
                 .stderr(folder.log.try_clone()?)
                 .spawn()?,
             None,
-            None,
         )
     } else {
-        let dir = folder.root.join(SECRETS);
-        match spawn_piped(
+        let (child, copy) = spawn_piped(
             command,
-            &dir,
             &given.secrets,
             &folder.log,
             events.then_some(result),
-        ) {
-            Ok((child, copy)) => (child, Some(dir), Some(copy)),
-            Err(e) => {
-                remove_secrets(&dir, &folder.log);
-                return Err(e.into());
-            }
-        }
+        )?;
+        (child, Some(copy))
     };
     if let Some(input) = child.stdin.take() {
         tokio::spawn(hand_notes(
@@ -606,7 +587,6 @@ async fn start(
             child,
             group,
             log_from,
-            secrets,
             copy,
             events,
         },
@@ -630,7 +610,7 @@ async fn ended(
     ending: Ending,
     secrets: &[Handed],
 ) -> Option<Report> {
-    tool.stop(&folder.log).await;
+    tool.stop().await;
     let mut report = failed(Cause::Exit);
     match ending {
         Ending::Stop => return None,
@@ -723,6 +703,15 @@ pub async fn drive(
             return Some(failed(Cause::Exit));
         }
     };
+    // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
+    if let Some(asked) = given.secrets.iter().find(|h| h.file) {
+        let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
+        note(&folder.log, &line);
+        return Some(Report {
+            line: Some(line),
+            ..failed(Cause::Exit)
+        });
+    }
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.

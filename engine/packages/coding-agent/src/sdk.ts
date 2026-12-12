@@ -3494,6 +3494,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			: (options.mcpTools ?? []).filter(tool => !explicitCustomToolNames.has(tool.name));
 		initialMcpManagerTools.push(...sdkMcpTools);
 		const sdkCustomTools = [...sdkMcpTools, ...explicitCustomTools];
+		const catalog = options.hostedSubagents?.toolCatalog?.(sdkCustomTools);
+		if (catalog) sdkCustomTools.push(catalog.search);
 		const sdkCustomToolNames = new Set(sdkCustomTools.map(tool => tool.name));
 		const allCustomTools = [
 			...registeredTools,
@@ -4132,6 +4134,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const createTransformProviderContext = (journal?: DateCwdReminderJournal) => {
 			const dateCwdReminder = new DateCwdReminderInjector(journal);
 			return async (context: Context, transformModel: Model, _signal?: AbortSignal): Promise<Context> => {
+				if (catalog && context.tools) context = { ...context, tools: catalog.toolsForRequest(context.tools) };
 				// First, so the obfuscator also redacts secrets a description read off an image.
 				let transformed = await imageDescriptions.transform(context, transformModel, _signal);
 				transformed = obfuscateProviderContext(secrets.obfuscator, transformed);

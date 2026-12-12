@@ -5,17 +5,19 @@ import { deskNodes, type DeskNode } from "../model/desk";
 import { href, linkClick } from "../router";
 import { FileIcon, FolderIcon } from "../ui/icons";
 import { useApp } from "../ui/parts";
-import { W } from "../words";
+import { useViews, ViewRows } from "../views/view-route";
+import { VIEW_WORD, W } from "../words";
 
 export function DeskScreen() {
   const { store } = useApp(), [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => { if (store.status("desk") !== "pending") void store.invalidate([["desk"]]); }, [store]);
-  const tree = store.get("desk");
+  const tree = store.get("desk"), views = useViews();
   if (!tree) return <p class="empty">{store.status("desk") === "pending" ? W.loading : W.readFailed()}</p>;
   const toggle = (key: string) => setOpen((was) => { const n = new Set(was); if (!n.delete(key)) n.add(key); return n; });
   const nodes = (repo: DeskRepo, depth: number) => <Nodes repo={repo.repo} nodes={deskNodes(repo)} depth={depth} open={open} toggle={toggle} />;
   return (
     <div class="list desk" data-testid="screen-desk">
+      {views?.length ? <section class="list-section" data-testid="desk-views"><h2 class="section-head"><span>{VIEW_WORD.views}</span></h2><ViewRows views={views} /></section> : null}
       <section class="list-section"><h2 class="section-head"><span>{W.deskInbox}</span></h2>{tree.inbox.entries.length ? <ul class="rows desk-tree">{nodes(tree.inbox, 0)}</ul> : <p class="empty">{W.empty}</p>}</section>
       {tree.areas.length ? (
         <section class="list-section">

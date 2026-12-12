@@ -1,0 +1,90 @@
+# Core domain crossings that existed when scripts/ci/check_domain_boundaries.py began. Each is debt, not a rule.
+# One crossing per line: <path> <use|read|write|call> <target> [<count>], as the script's docstring defines.
+# The list only shrinks: when code stops crossing, run the script with --shrink, so the crossing cannot come back.
+# An added line accepts a new crossing; the pull request says why the owning domain's code cannot serve it.
+crates/lina-core/src/goals/drive.rs read talk.notices
+crates/lina-core/src/goals/drive.rs read talk.turns 3
+crates/lina-core/src/goals/drive.rs read world.agents
+crates/lina-core/src/goals/drive.rs use crate::talk
+crates/lina-core/src/goals/drive.rs use crate::talk::Opener
+crates/lina-core/src/goals/drive.rs use crate::talk::Said
+crates/lina-core/src/goals/drive.rs use crate::talk::Turn
+crates/lina-core/src/goals/drive.rs use crate::talk::point
+crates/lina-core/src/goals/drive.rs use crate::talk::speech::speech
+crates/lina-core/src/goals/end.rs read talk.messages
+crates/lina-core/src/goals/end.rs read talk.turns 2
+crates/lina-core/src/goals/end.rs use crate::talk
+crates/lina-core/src/goals/end.rs use crate::talk::Opener
+crates/lina-core/src/goals/end.rs use crate::talk::Said
+crates/lina-core/src/goals/end.rs use crate::talk::Turn
+crates/lina-core/src/goals/read.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
+crates/lina-core/src/goals/read.rs read world.agent_list 2
+crates/lina-core/src/goals/read.rs read world.person
+crates/lina-core/src/goals/run.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
+crates/lina-core/src/goals/session.rs read public.nodes 3  # existing read of the node registry table, listed when the check began to cover it (lina#839)
+crates/lina-core/src/goals/session.rs read talk.conversations
+crates/lina-core/src/goals/session.rs read talk.messages 5
+crates/lina-core/src/goals/session.rs read talk.turns 4
+crates/lina-core/src/goals/session.rs read world.agent_list
+crates/lina-core/src/goals/session.rs read world.person
+crates/lina-core/src/goals/session.rs use crate::talk
+crates/lina-core/src/goals/session.rs use crate::talk::Kind
+crates/lina-core/src/goals/session.rs use crate::talk::Opener
+crates/lina-core/src/goals/session.rs use crate::talk::Said
+crates/lina-core/src/goals/session.rs use crate::talk::Turn
+crates/lina-core/src/goals/session.rs use crate::talk::input::Input
+crates/lina-core/src/goals/session.rs write talk.conversations 2
+crates/lina-core/src/goals/session.rs write talk.messages
+crates/lina-core/src/memory/briefing.rs read world.agents 2
+crates/lina-core/src/memory/briefing.rs use crate::goals::session::one_line
+crates/lina-core/src/memory/channel_notice.rs use crate::goals
+crates/lina-core/src/memory/channel_notice.rs use crate::talk
+crates/lina-core/src/memory/channel_notice.rs use crate::talk::Notice
+crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::affix
+crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::day_of
+crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::field
+crates/lina-core/src/memory/keep.rs read talk.messages
+crates/lina-core/src/memory/keep.rs write talk.messages
+crates/lina-core/src/memory/people.rs use crate::goals
+crates/lina-core/src/memory/people.rs use crate::goals::EndedBy
+crates/lina-core/src/memory/people.rs use crate::goals::NewTodo
+crates/lina-core/src/memory/people.rs use crate::goals::OpenedBy
+crates/lina-core/src/memory/people.rs use crate::goals::Revision
+crates/lina-core/src/memory/refine.rs read world.agent_list
+crates/lina-core/src/memory/refine.rs use crate::talk
+crates/lina-core/src/memory/refine/embed.rs read talk.messages
+crates/lina-core/src/memory/refine/embed.rs read talk.summaries
+crates/lina-core/src/memory/refine/embed.rs use crate::talk::failure::Cause
+crates/lina-core/src/memory/refine/extract.rs read talk.messages
+crates/lina-core/src/memory/refine/person.rs read talk.messages 3
+crates/lina-core/src/memory/refine/person.rs read talk.turns 3
+crates/lina-core/src/memory/refine/promote.rs read talk.messages 2
+crates/lina-core/src/memory/refine/summary.rs read talk.messages 3
+crates/lina-core/src/memory/refine/summary.rs read talk.summaries 2
+crates/lina-core/src/memory/refine/summary.rs read talk.turns 3
+crates/lina-core/src/memory/refine/summary.rs write talk.summaries
+crates/lina-core/src/memory/sources.rs use crate::talk::Turn
+crates/lina-core/src/permissions/ask/grant.rs read talk.tool_calls
+crates/lina-core/src/permissions/ask/todo.rs read goals.todos 3
+crates/lina-core/src/permissions/ask/todo.rs read talk.tool_calls 2
+crates/lina-core/src/permissions/ask/todo.rs read talk.turns
+crates/lina-core/src/permissions/ask/todo.rs use crate::goals
+crates/lina-core/src/permissions/ask/todo.rs use crate::goals::EndedBy
+crates/lina-core/src/permissions/ask/todo.rs use crate::goals::NewTodo
+crates/lina-core/src/permissions/ask/todo.rs use crate::goals::OpenedBy
+crates/lina-core/src/permissions/ask/todo.rs use crate::talk::point
+crates/lina-core/src/permissions/ask/todo.rs use crate::talk::shells::Shells
+crates/lina-core/src/permissions/ask/todo.rs write goals.todos
+crates/lina-core/src/permissions/ask/todo.rs write talk.tool_calls
+crates/lina-core/src/permissions/secrets.rs read goals.goals
+crates/lina-core/src/permissions/secrets.rs read goals.runs
+crates/lina-core/src/permissions/secrets.rs read goals.tasks
+crates/lina-core/src/permissions/secrets.rs read talk.tool_calls
+crates/lina-core/src/permissions/secrets.rs use crate::goals::RunId
+crates/lina-core/src/talk.rs read world.agents
+crates/lina-core/src/talk/compact.rs read world.agents
+crates/lina-core/src/talk/notice.rs read goals.goals 2
+crates/lina-core/src/talk/point.rs write goals.report_versions
+crates/lina-core/src/talk/point.rs write goals.reports
+crates/lina-core/src/talk/run.rs read world.agents
+crates/lina-core/src/talk/run.rs read world.person

@@ -30,7 +30,7 @@ use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
-use crate::talk::failure::{Cause, Failure};
+use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
 use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
@@ -316,7 +316,10 @@ pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
             )
         }
         Some((_, step, key)) => (args[*key].as_str().map(preview).unwrap_or_default(), *step),
-        None => (tools.preview(&call.name, &args), tools.step(&call.name)),
+        None => (
+            tools.preview(&call.name, &args),
+            tools.step(&call.name, &args),
+        ),
     };
     ToolCall {
         call_id: call.id.clone(),
@@ -731,7 +734,7 @@ async fn launch(
     let window = u64::try_from(setup.window).unwrap_or(0);
     let open = Open {
         system_prompt: setup.prompt.clone(),
-        tools: tools.engine_tools(),
+        tools: tools.engine_tools(setup.kind),
         models: vec![services.model.engine_model(&setup.model, window, true)],
         model: setup.model.clone(),
         effort,
@@ -826,6 +829,9 @@ async fn setup(
         Kind::Goal => skills::library_note(tx, &services.home, turn, &role).await?,
     }
     session::note(tx, turn, kind, &timezone).await?;
+    if kind == Kind::Goal {
+        super::attempts::note(tx, turn, &timezone).await?;
+    }
     let mut head = format!(
         "{}\n{}",
         prompt::calendar(today, &timezone),
@@ -1073,10 +1079,12 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Unasked(call))) => {
                         if self.repeats.call(&call.tool, &call.arguments) == repeats::Step::End && course == Course::Running {
                             self.repeated = Some(repeats::failure(&call.tool));
-                            // The engine goes on to its next model request until it reads the stop (see `shut`).
+                            // The session goes on to its next model request until it reads the stop (see `shut`).
                             self.handle.hold();
                             self.stop_turn(&mut length, &mut course);
                         }
+                        // A subagent's next request waits for this, so the hold above reaches it first (lina#844).
+                        if let Some(id) = call.id { self.handle.counted(id); }
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     Some(Report::Event(Event::Held)) => {
@@ -1330,6 +1338,7 @@ impl<'a> Conversing<'a, '_> {
             first_token: usage.first_token_ms.map(Duration::from_millis),
             usage: object.clone(),
             failed: usage.failed,
+            texts: None,
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
         let purpose = match self.setup.kind {
@@ -1417,7 +1426,12 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 _ if heard && f.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
             };
-            Ended::Failed(fail(cause, f.message))
+            // With a status the message is the provider's own; without one it is the engine's word on the connection.
+            let text = match f.status {
+                Some(status) => failure::answered(status, cause, too_long(&f), &f.message),
+                None => f.message,
+            };
+            Ended::Failed(fail(cause, text))
         }
         (
             Course::Running,
@@ -1426,12 +1440,12 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 retry_after,
                 ..
             },
-        ) => Ended::Failed(fail(
-            Cause::Limit {
+        ) => {
+            let cause = Cause::Limit {
                 resets: retry_after.map(|w| SystemTime::now() + w),
-            },
-            message,
-        )),
+            };
+            Ended::Failed(fail(cause, failure::answered(429, cause, false, &message)))
+        }
     }
 }
 

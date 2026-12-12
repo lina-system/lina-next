@@ -157,17 +157,50 @@ impl Desk {
         ex! { &self.s, "UPDATE goals.tasks SET state = 'done' WHERE task_id = $1", task.0 };
     }
     async fn raw(&self, m: Method, p: &str, b: Vec<u8>) -> reqwest::Response {
-        api_req(m, &self.core, p, Some(TOKEN), Some(OWNER_ADDRESS))
-            .body(b)
-            .send()
-            .await
-            .unwrap()
+        self.send(m, p, b, None).await
+    }
+    async fn send(
+        &self,
+        m: Method,
+        p: &str,
+        b: Vec<u8>,
+        h: Option<(&str, &str)>,
+    ) -> reqwest::Response {
+        let mut r = api_req(m, &self.core, p, Some(TOKEN), Some(OWNER_ADDRESS)).body(b);
+        if let Some((k, v)) = h {
+            r = r.header(k, v);
+        }
+        r.send().await.unwrap()
+    }
+    /// The version a read of the file names (its ETag), or `None` when there is no such file or repository yet.
+    async fn etag(&self, p: &str) -> Option<String> {
+        let r = api_get(&self.core, p).await;
+        if matches!(r.status(), StatusCode::NOT_FOUND | StatusCode::BAD_GATEWAY) {
+            return None;
+        }
+        eq! { r.status(), StatusCode::OK };
+        Some(tag(&r).expect("a file read names its version"))
+    }
+    /// The precondition a client that read the file first sends.
+    async fn read_first(&self, p: &str) -> (&'static str, String) {
+        match self.etag(p).await {
+            Some(t) => ("if-match", t),
+            None => ("if-none-match", "*".into()),
+        }
+    }
+    fn blob(&self, repo: &str, path: &str) -> String {
+        format!(
+            "\"{}\"",
+            self.git(repo, &["rev-parse", &format!("HEAD:{path}")])
+                .trim()
+        )
     }
     async fn get(&self, p: &str) -> Value {
         ok_json(api_get(&self.core, p).await).await
     }
     async fn put(&self, p: &str, b: &str) -> String {
-        ok_json(self.raw(Method::PUT, p, b.into()).await).await["commit"]
+        let (k, v) = self.read_first(p).await;
+        ok_json(self.send(Method::PUT, p, b.into(), Some((k, &v))).await).await["commit"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -205,6 +238,22 @@ fn furl(repo: &str, path: &str, c: Option<&str>) -> String {
     format!(
         "/desk/file?repo={repo}&path={path}{}",
         c.map(|c| format!("&commit={c}")).unwrap_or_default()
+    )
+}
+
+fn tag(r: &reqwest::Response) -> Option<String> {
+    r.headers()
+        .get("etag")
+        .map(|t| t.to_str().unwrap().to_owned())
+}
+
+/// The status, error code and ETag of a refused write.
+async fn refusal(r: reqwest::Response) -> (StatusCode, Value, Option<String>) {
+    let (st, t) = (r.status(), tag(&r));
+    (
+        st,
+        r.json::<Value>().await.unwrap()["error"]["code"].clone(),
+        t,
     )
 }
 
@@ -384,7 +433,8 @@ async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_res
         "lina-large-file 1\nsha256 {}\nsize 9000000\n",
         "ab".repeat(32)
     );
-    let refused = d.raw(Method::PUT, &save, ptr.into()).await;
+    let (k, v) = d.read_first(&save).await;
+    let refused = d.send(Method::PUT, &save, ptr.into(), Some((k, &v))).await;
     eq! { (refused.status(), refused.json::<Value>().await.unwrap()["error"]["code"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("pointer_as_file")) };
     let md = "text/markdown; charset=utf-8";
     for (c, path, wb, wct) in [
@@ -412,7 +462,12 @@ async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_res
     let rbody = json!({"repo": "album", "path": draft, "commit": c1})
         .to_string()
         .into();
-    let restored = d.post("/desk/restore", rbody).await["commit"]
+    let (k, v) = d.read_first(&save).await;
+    let restored = ok_json(
+        d.send(Method::POST, "/desk/restore", rbody, Some((k, &v)))
+            .await,
+    )
+    .await["commit"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -540,10 +595,120 @@ async fn a_core_on_an_empty_forge_makes_the_repositories_the_desk_writes_to() {
 async fn a_save_where_the_core_cannot_make_the_repository_names_it() {
     let d = Desk::blocked("desk_blocked_forge", Some("album")).await;
     let path = furl("album", &format!("{}/notes.md", d.goal.0), None);
-    let saved = d.raw(Method::PUT, &path, b"the notes".to_vec()).await;
+    let make = Some(("if-none-match", "*"));
+    let saved = d
+        .send(Method::PUT, &path, b"the notes".to_vec(), make)
+        .await;
     let (status, body) = (saved.status(), saved.text().await.unwrap());
     let body: Value = serde_json::from_str(&body).unwrap();
     let message = body["error"]["message"].as_str().unwrap();
     eq! { (status, &body["error"]["code"]), (StatusCode::BAD_GATEWAY, &json!("missing_repository")), "{body}" };
     ok! { message.contains("album") && !message.contains("cannot be reached"), "{body}" };
+}
+
+#[tokio::test]
+async fn a_write_names_the_version_it_read_and_a_stale_one_changes_nothing() {
+    let d = Desk::open("desk_versions", &["album", "inbox", "brain"], Some("album")).await;
+    let (stale, code) = (StatusCode::PRECONDITION_FAILED, json!("stale"));
+    for repo in ["album", "brain"] {
+        d.sa(
+            repo,
+            &[("draft.md", b"first\n"), ("other.md", b"other\n")],
+            SOMEONE,
+            "Start",
+            None,
+        );
+        let file = furl(repo, "draft.md", None);
+        let read = d.etag(&file).await.unwrap();
+        eq! { &read, &d.blob(repo, "draft.md") };
+        let before = d.log(repo, "%H");
+        let put =
+            async |h: Option<(&str, &str)>, b: &str| d.send(Method::PUT, &file, b.into(), h).await;
+        for (h, want) in [
+            (
+                None,
+                (
+                    StatusCode::PRECONDITION_REQUIRED,
+                    json!("precondition_required"),
+                    None,
+                ),
+            ),
+            (
+                Some(("if-match", "\"abc\"")),
+                (StatusCode::BAD_REQUEST, json!("invalid_precondition"), None),
+            ),
+            (
+                Some(("if-match", "*")),
+                (StatusCode::BAD_REQUEST, json!("invalid_precondition"), None),
+            ),
+            (
+                Some(("if-none-match", "*")),
+                (stale, code.clone(), Some(read.clone())),
+            ),
+        ] {
+            eq! { refusal(put(h, "theirs\n").await).await, want, "{repo} {h:?}" };
+        }
+        eq! { d.log(repo, "%H"), before };
+
+        let mine = put(Some(("if-match", &read)), "mine\n").await;
+        eq! { mine.status(), StatusCode::OK };
+        let now = tag(&mine).unwrap();
+        eq! { (&now, d.bytes(&file).await.0), (&d.blob(repo, "draft.md"), b"mine\n".to_vec()) };
+        // Another device still holds the first read: it is refused each time, and the file stays mine.
+        for _ in 0..2 {
+            eq! { refusal(put(Some(("if-match", &read)), "theirs\n").await).await, (stale, code.clone(), Some(now.clone())) };
+            eq! { d.bytes(&file).await.0, b"mine\n" };
+        }
+        // Another file of the repository changing is no conflict.
+        d.s1(
+            repo,
+            "other.md",
+            b"other, changed\n",
+            "Change the other file",
+        );
+        let again = put(Some(("if-match", &now)), "mine, again\n").await;
+        eq! { again.status(), StatusCode::OK };
+        let again = tag(&again).unwrap();
+        // A change to the file itself from outside the Desk is.
+        d.s1(repo, "draft.md", b"outside\n", "Edit it outside");
+        let outside = d.blob(repo, "draft.md");
+        eq! { refusal(put(Some(("if-match", &again)), "mine\n").await).await, (stale, code.clone(), Some(outside)) };
+        eq! { d.bytes(&file).await.0, b"outside\n" };
+
+        let new = furl(repo, "new.md", None);
+        let make = async |b: &str| {
+            d.send(Method::PUT, &new, b.into(), Some(("if-none-match", "*")))
+                .await
+        };
+        eq! { make("made\n").await.status(), StatusCode::OK };
+        eq! { refusal(make("made twice\n").await).await, (stale, code.clone(), Some(d.blob(repo, "new.md"))) };
+        let gone = d
+            .send(
+                Method::PUT,
+                &furl(repo, "gone.md", None),
+                b"x".to_vec(),
+                Some(("if-match", &read)),
+            )
+            .await;
+        eq! { refusal(gone).await, (stale, code.clone(), None) };
+        eq! { d.bytes(&new).await.0, b"made\n" };
+    }
+
+    let file = furl("album", "draft.md", None);
+    let first = d.log("album", "%H").last().unwrap().clone();
+    let body = || {
+        json!({"repo": "album", "path": "draft.md", "commit": first})
+            .to_string()
+            .into_bytes()
+    };
+    let restore =
+        async |h: Option<(&str, &str)>| d.send(Method::POST, "/desk/restore", body(), h).await;
+    let held = d.etag(&file).await.unwrap();
+    eq! { refusal(restore(None).await).await.0, StatusCode::PRECONDITION_REQUIRED };
+    d.s1("album", "draft.md", b"later\n", "Edit it again");
+    eq! { refusal(restore(Some(("if-match", &held))).await).await, (stale, code.clone(), Some(d.blob("album", "draft.md"))) };
+    let now = d.etag(&file).await.unwrap();
+    let restored = restore(Some(("if-match", &now))).await;
+    eq! { (restored.status(), tag(&restored)), (StatusCode::OK, Some(d.blob("album", "draft.md"))) };
+    eq! { d.bytes(&file).await.0, b"first\n" };
 }

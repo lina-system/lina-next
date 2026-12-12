@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use serde_json::json;
 
 use super::{Ctx, Needs, Step, Tools, arg_str, err};
-use crate::goals::{self, RoutineChange};
+use crate::scheduler::{self, RoutineChange};
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
@@ -29,7 +29,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 prompt: args["prompt"].as_str(), on: args["state"].as_str().map(|s| s == "on"),
             };
             let now = SystemTime::now().into();
-            match ctx.store.scoped(&ctx.agent, async |tx| goals::routine_set(tx, &ctx.agent, ctx.conv, name, change, now).await).await {
+            match ctx.store.scoped(&ctx.agent, async |tx| scheduler::routine_set(tx, &ctx.agent, ctx.conv, name, change, now).await).await {
                 Ok(Ok(_)) => Ok(json!({"set": name})),
                 Ok(Err(e)) => Err(err(e.to_string())),
                 Err(e) => Err(err(e.to_string())),

@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use croner::parser::{CronParser, FixedTimeRule, Seconds, Year};
 
-use crate::goals::{self, RoutineChange, RoutineId};
+use crate::scheduler::{self, RoutineChange, RoutineId};
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk;
 
@@ -64,7 +64,7 @@ pub async fn set(
             // Roll back any newly created app conversation if routine_set refuses the change.
             tx.batch_execute("SAVEPOINT unset").await?;
             let conv = talk::app_conversation(tx, agent, &row).await?;
-            let set = goals::routine_set(tx, agent, conv, name, change, now).await?;
+            let set = scheduler::routine_set(tx, agent, conv, name, change, now).await?;
             if set.is_err() {
                 tx.batch_execute("ROLLBACK TO unset").await?;
             }

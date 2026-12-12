@@ -21,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use lina_core::goals::node_tools::{self, Mode};
-use lina_core::goals::{Facts, Gpu, Os, Permissions as HostPermissions};
+use lina_core::nodes::{Facts, Gpu, Os, Permissions as HostPermissions};
 use rustix::io::Errno;
 use rustix::process::{self, Pid};
 use serde::{Deserialize, Serialize};

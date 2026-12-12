@@ -27,10 +27,10 @@ use uuid::Uuid;
 use super::gate::Device;
 use super::large_files::{self, Ask, check_or_upload, store_for};
 use super::{App, AppState, JsonRes, Refusal, Res, etag_hash, items, query, tagged_bytes};
+use crate::goals;
 use crate::goals::drive;
-use crate::goals::tick;
-use crate::goals::{self, Automation, Job, Move, RoutineId};
 use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
+use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
 use crate::talk::failure::{Cause, Failure};
 use crate::talk::frames::{Delivery, Envelope, Frame};
@@ -60,12 +60,16 @@ struct TalkRequest {
     #[serde(default)]
     after_this: bool,
     id: Option<Uuid>,
+    /// The client id of an earlier message of this conversation this one tries again (lina#827).
+    retry_of: Option<Uuid>,
 }
 
-/// How a message asks to be taken: behind the running turn or into it, under the id the client made or a new one.
+/// How a message asks to be taken: behind the running turn or into it, under the id the client made or a new one,
+/// and as a new try of an earlier message or not.
 struct Posting {
     after_this: bool,
     id: Option<Uuid>,
+    retry_of: Option<Uuid>,
 }
 
 type Waiting = (Turn, UnboundedSender<Frame>, broadcast::Receiver<AgentId>);
@@ -138,6 +142,10 @@ fn refusal(refused: Refused) -> Refusal {
                 POINTER_LIMIT / 1024 / 1024,
                 POINTER_LIMIT / 1024 / 1024
             ),
+        ),
+        Refused::InvalidReference => Refusal::bad_request(
+            "invalid_reference",
+            "a reference to a view names it by its id, view_ and twelve hex digits",
         ),
         Refused::InvalidForwarded => Refusal::bad_request(
             "invalid_forwarded",
@@ -242,6 +250,14 @@ async fn said(
              screen_capture, file or reference",
         )
     })?;
+    // A goal's session has no tool for views: a view is named to the agent it belongs to, in its own conversation.
+    let names_view = |part: &Sent| matches!(part, Sent::Reference { kind, .. } if *kind == references::Kind::View);
+    if target.item.is_some() && request.parts.iter().any(names_view) {
+        return Err(Refusal::bad_request(
+            "view_in_item_talk",
+            "a view is named in its agent's own conversation, not in an item's",
+        ));
+    }
     // Before the input is taken, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
     let (workdir, window) = talk::workspace(&app.services.store, &agent)
@@ -271,6 +287,7 @@ async fn said(
             let posting = Posting {
                 after_this: request.after_this,
                 id: request.id,
+                retry_of: request.retry_of,
             };
             enqueue(app, agent, target, input, pin, posting, stops).await?
         }
@@ -329,7 +346,9 @@ async fn enqueue(
         }
         let alive = waiting.contains_key(&conversation);
         // A message with a stored file is never steered: its row commits here, under the pin.
-        if !posting.after_this && alive && !input.holds_stored_file() {
+        // A new try of an earlier message is never steered: its admission checks what it names.
+        if !posting.after_this && alive && !input.holds_stored_file() && posting.retry_of.is_none()
+        {
             let steer = Steer {
                 agent: agent.clone(),
                 target,
@@ -346,13 +365,22 @@ async fn enqueue(
             app.services.steers.push(conversation, steer);
             return Ok((receiver, envelope));
         }
-        let admitted = talk::admit(&app.services.store, &agent, target, id, &input).await;
+        let admitted = talk::admit(
+            &app.services.store,
+            &agent,
+            target,
+            id,
+            &input,
+            posting.retry_of,
+        )
+        .await;
         let turn = match admitted.map_err(|error| match posting.id {
             Some(_) if clashes(&error) => id_in_use(),
             _ => Refusal::store(error),
         })? {
             Admission::Admitted(turn) => turn,
             Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
+            Admission::UnknownRetry => return Err(unknown_retry()),
         };
         talk::send(
             &frames,
@@ -414,6 +442,13 @@ async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Seen, Refusal> {
             .await
             .map_err(Refusal::store),
     }
+}
+
+fn unknown_retry() -> Refusal {
+    Refusal::conflict(
+        "retry_of_unknown",
+        "retry_of names no message of yours in this conversation; send it without retry_of as a new message",
+    )
 }
 
 fn id_in_use() -> Refusal {
@@ -507,7 +542,7 @@ pub(super) async fn goals(app: Arc<App>) {
         }
         passed = last;
         let mut waiting = app.waiting.lock().await;
-        let (turns, says) = drive::pass(store).await;
+        let (turns, says) = drive::pass(store, app.services.forge.is_some()).await;
         for turn in turns {
             push_quiet(&app, &mut waiting, turn);
         }
@@ -623,11 +658,12 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         steer.target,
         steer.id,
         &steer.input,
+        None,
     )
     .await;
     let failure = match admitted {
         Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
-        Ok(Admission::UnknownAgent) => {
+        Ok(Admission::UnknownAgent | Admission::UnknownRetry) => {
             let text = format!("no agent {}", steer.agent.as_str());
             eprintln!("lina-core: {text}");
             Failure {
@@ -720,7 +756,7 @@ async fn automations(State(app): AppState, Path(agent): Path<String>) -> JsonRes
             if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             }
-            Ok(Ok(goals::automations(tx, &agent).await?))
+            Ok(Ok(scheduler::automations(tx, &agent).await?))
         })
         .await??;
     Ok(Json(json!({"automations": automations})))
@@ -733,11 +769,11 @@ async fn move_automation(app: &App, agent: String, id: &str, change: Move) -> Js
             if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             }
-            if goals::automation(tx, &agent, id).await?.is_none() {
+            if scheduler::automation(tx, &agent, id).await?.is_none() {
                 return Ok(Err(unknown_automation()));
             }
-            goals::routine_move(tx, &agent, id, change, SystemTime::now().into()).await?;
-            Ok(goals::automation(tx, &agent, id)
+            scheduler::routine_move(tx, &agent, id, change, SystemTime::now().into()).await?;
+            Ok(scheduler::automation(tx, &agent, id)
                 .await?
                 .ok_or_else(unknown_automation))
         })
@@ -772,7 +808,7 @@ async fn automation_remove(
             return Ok(Err(Refusal::unknown_agent(&agent)));
         }
         let moved =
-            goals::routine_move(tx, &agent, id, Move::Remove, SystemTime::now().into()).await?;
+            scheduler::routine_move(tx, &agent, id, Move::Remove, SystemTime::now().into()).await?;
         Ok(moved.then_some(()).ok_or_else(unknown_automation))
     })
     .await??;
@@ -792,11 +828,11 @@ async fn automation_run(
                 return Ok(Err(Refusal::unknown_agent(&agent)));
             };
             let Some((conversation, prompt)) =
-                goals::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?
+                scheduler::routine_run(tx, &agent, id, turn_id, SystemTime::now().into()).await?
             else {
                 return Ok(Err(unknown_automation()));
             };
-            let line = goals::automation(tx, &agent, id)
+            let line = scheduler::automation(tx, &agent, id)
                 .await?
                 .expect("a routine that fired is listed");
             let turn = crate::talk::queue(

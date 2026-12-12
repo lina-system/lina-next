@@ -94,12 +94,14 @@ export function cardOf(item: Item, context: CardContext): Card {
   const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
   // Gone ahead, the card says what was taken and that it was taken by default; another option is the person's correction.
   const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
-  const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
+  const canTakeRest = (row: Item) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id
+    && !closed(row) && (row.on_person || row.todo.went_ahead) && !row.todo.approval && !row.todo.judgement
+    && row.todo.options.length > 0 && !!row.todo.recommend;
   return {
     ...card, mark, struck, title: todoTitle(item, goal?.title),
     status: wentAhead ? `${W.byDefault}${SEP}${taken}` : (asked && !item.line) || !goal?.title ? name : goal.title,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
-    // An open goal question that went ahead still takes the rest as recommended; one a conversation ended does not.
-    pictures: options.every((option) => option.picture !== null), rest: !closed(item) && !!recommend && waiting >= 2,
+    pictures: options.every((option) => option.picture !== null),
+    rest: canTakeRest(item) && context.rows.some((row) => row.id !== item.id && canTakeRest(row)),
   };
 }

@@ -199,9 +199,9 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
             .shared(async |tx| {
                 let keeper = AgentId::new("alpha");
                 let code = "join-build";
-                lina_core::goals::machine_invite(tx, HOST, &keeper, code, Duration::from_secs(600))
+                lina_core::nodes::machine_invite(tx, HOST, &keeper, code, Duration::from_secs(600))
                     .await?;
-                lina_core::goals::machine_join(tx, code, "synthetic-token-build").await
+                lina_core::nodes::machine_join(tx, code, "synthetic-token-build").await
             })
             .await
             .unwrap()

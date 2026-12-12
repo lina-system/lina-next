@@ -31,6 +31,8 @@ editing under `engine/`, and open the matching skill when your task touches its 
   (detailed specs in `docs/`). Keep `ARCHITECTURE.md` and `ARCHITECTURE.ko.md` in sync, track
   gaps as issues, and never write "not yet" in architecture docs. PR authors never add
   `manifesto-approved` or `architecture-approved`; each requires the owner's explicit approval.
+- For a user-visible change, add `changelog.d/<issue>.md` ([format](changelog.d/README.md)).
+  Only the release pull request edits `CHANGELOG.md`.
 - **Commits and PRs:** merge `dev` into the branch before merging; PRs join `dev` as merge
   commits (`docs/delivery.md`).
 

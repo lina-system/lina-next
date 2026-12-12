@@ -5,6 +5,7 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+use std::collections::VecDeque;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,8 @@ use lina_core::forge::{
     self, Author, Change, Entry, Forge, ForgeError, Git, Hit, ListedKind, Version, Writes,
 };
 use lina_core::goals::verify;
-use lina_core::goals::{self, End, GoalId, MachineId, NewRun, NewTask, RunId, StartedBy, TaskKind};
+use lina_core::goals::{self, End, GoalId, NewRun, NewTask, RunId, StartedBy, TaskKind};
+use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use magpie::Magpie;
 use server::{Core, TOKEN};
@@ -199,10 +201,10 @@ impl Ctx {
         let (goal, m) = store
             .shared(async |tx| {
                 let g = goals::goal_open(tx, &owner, conv, "write", "do it", area, None).await?;
-                goals::machine_invite(tx, "box", &owner, "box", Duration::from_secs(600)).await?;
+                nodes::machine_invite(tx, "box", &owner, "box", Duration::from_secs(600)).await?;
                 Ok((
                     g,
-                    goals::machine_join(tx, "box", "synthetic-token-box")
+                    nodes::machine_join(tx, "box", "synthetic-token-box")
                         .await?
                         .unwrap(),
                 ))
@@ -226,7 +228,7 @@ impl Ctx {
                 let t = NewTask {
                     title: "Write it".into(),
                     purpose: "Write it".into(),
-                    done_when: "it is written".into(),
+                    done_when: r#"{"nonempty_files":["notes.md","out/data.csv"]}"#.into(),
                     kind: TaskKind::Other { doer: None },
                     brief: "write".into(),
                     skills: vec![],
@@ -878,4 +880,398 @@ async fn a_repository_on_a_percent_encoded_file_forge_is_made_where_git_reads_it
         forge.read("album", None, "notes.md").await.unwrap(),
         b"the notes"
     );
+}
+
+/// A forge that refuses each commit with the next scripted error, and takes the commit once the script is empty.
+struct Refusing {
+    git: Git,
+    script: Mutex<VecDeque<ForgeError>>,
+}
+
+impl Forge for Refusing {
+    async fn lock(&self) -> Writes<'_> {
+        self.git.lock().await
+    }
+    async fn commit_held(
+        &self,
+        w: &Writes<'_>,
+        repo: &str,
+        ch: Change<'_>,
+        au: &Author,
+        msg: &str,
+    ) -> Result<String, ForgeError> {
+        let refused = self.script.lock().unwrap().pop_front();
+        match refused {
+            Some(error) => Err(error),
+            None => self.git.commit_held(w, repo, ch, au, msg).await,
+        }
+    }
+    fwd! { read(r: &str, c: Option<&str>, p: &str) -> Vec<u8>; tree(r: &str) -> Vec<Entry>; history(r: &str, p: &str) -> Vec<Version>; diff(r: &str, p: &str, f: &str, t: &str) -> String; search(r: &str, q: &str) -> Vec<Hit>; head(r: &str) -> Option<String>; files(r: &str, c: &str, s: &str) -> Vec<(String, Vec<u8>)>; }
+}
+
+/// What a full disk makes git say, with the forge's sign-in in the URL as git prints it.
+fn full() -> ForgeError {
+    let said = "remote: fatal: write error: No space left on device\nfatal: unable to access 'https://lina:hunter2@forge.example/inbox.git/'";
+    ForgeError::Git("push".into(), said.into())
+}
+const FULL: &str = "git push: no space left on device";
+
+type DeskNotice = (String, Option<Uuid>, serde_json::Value, bool);
+
+impl Ctx {
+    /// One pass for each scripted refusal, then the passes that are left go through. A new connection each time, as
+    /// after a restart of the core.
+    async fn passes(&self, refusals: Vec<ForgeError>, passes: usize) {
+        let forge = Refusing {
+            git: Git::new(&forge_url(&self.forge_dir), &self.forge_dir),
+            script: Mutex::new(refusals.into()),
+        };
+        let store = Store::connect(&self.database.app_dsn(), 2).await.unwrap();
+        for _ in 0..passes {
+            forge::drive(&store, &self.home, &forge).await;
+        }
+    }
+    async fn alpha<R>(&self, w: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>) -> R {
+        self.store.scoped(&AgentId::new("alpha"), w).await.unwrap()
+    }
+    async fn desk_notices(&self) -> Vec<DeskNotice> {
+        let q = "SELECT agent, item_id, data, read_at IS NOT NULL FROM talk.notices WHERE kind = 'desk_failing' ORDER BY at";
+        self.alpha(async |tx| {
+            Ok(tx
+                .query(q, &[])
+                .await?
+                .iter()
+                .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+                .collect())
+        })
+        .await
+    }
+    /// The failed commits of a run as the store keeps them: cause, passes, and whether the files were saved after.
+    async fn failures(&self, run: RunId) -> Vec<(String, i32, bool)> {
+        let q = "SELECT cause, passes, saved_at IS NOT NULL FROM goals.commit_failures WHERE run_id = $1 AND first_at <= last_at ORDER BY n";
+        let store = Store::connect(&self.database.app_dsn(), 1).await.unwrap();
+        store
+            .shared(async |tx| {
+                Ok(tx
+                    .query(q, &[&run.0])
+                    .await?
+                    .iter()
+                    .map(|r| (r.get(0), r.get(1), r.get(2)))
+                    .collect())
+            })
+            .await
+            .unwrap()
+    }
+    async fn end(&self, goal: GoalId) {
+        assert!(
+            self.shared(async |tx| goals::goal_done(tx, goal, None, &[], &[]).await)
+                .await
+        );
+    }
+    /// The turns that tell this goal's end, as the goal pass of a core with a forge admits them.
+    async fn ends_told(&self, goal: GoalId) -> Vec<String> {
+        goals::ends(&self.store, true).await;
+        let q = "SELECT content FROM talk.messages WHERE native #>> '{ended,goal}' = $1 ORDER BY message_id";
+        self.alpha(async |tx| {
+            Ok(tx
+                .query(q, &[&goal.0.to_string()])
+                .await?
+                .iter()
+                .map(|r| r.get(0))
+                .collect())
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_run_whose_commit_keeps_failing_opens_one_notice_with_the_cause_and_a_later_commit_closes_it()
+ {
+    let (c, g, r) = Ctx::setup("failing_notice", &["inbox"], None).await;
+    c.passes(vec![full(), full()], 2).await;
+    assert!(
+        c.desk_notices().await.is_empty(),
+        "two passes can be a save that moved the branch"
+    );
+    c.passes(vec![full()], 1).await;
+    let data = serde_json::json!({"run": r.0, "task": "Write it", "cause": FULL});
+    let open = vec![("alpha".to_owned(), Some(g.0), data.clone(), false)];
+    assert_eq!(c.desk_notices().await, open);
+    c.passes(vec![full(), full()], 2).await;
+    assert_eq!(
+        c.desk_notices().await,
+        open,
+        "one notice, however long it fails"
+    );
+    assert_eq!(c.failures(r).await, [(FULL.to_owned(), 5, false)]);
+    assert!(c.commits("inbox").is_empty());
+
+    c.passes(vec![], 1).await;
+    assert_eq!(c.rows(r).await.iter().filter(|f| f.2.is_some()).count(), 2);
+    let closed = vec![("alpha".to_owned(), Some(g.0), data, true)];
+    assert_eq!(c.desk_notices().await, closed);
+    assert_eq!(c.failures(r).await, [(FULL.to_owned(), 5, true)]);
+    c.passes(vec![full()], 2).await;
+    assert_eq!(
+        c.desk_notices().await,
+        closed,
+        "a saved run has no later pass"
+    );
+}
+
+#[tokio::test]
+async fn each_failed_commit_stays_in_the_store_with_its_run_and_cause_in_order() {
+    let (c, _, r) = Ctx::setup("failing_record", &["inbox"], None).await;
+    let slow = || ForgeError::Timeout("push".into());
+    c.passes(vec![full(), full()], 2).await;
+    c.passes(vec![slow(), full()], 2).await;
+    let kept = [
+        (FULL.to_owned(), 2, false),
+        ("git push: timed out".to_owned(), 1, false),
+        (FULL.to_owned(), 1, false),
+    ];
+    assert_eq!(c.failures(r).await, kept);
+    c.passes(vec![], 1).await;
+    let mut saved = kept;
+    saved[2].2 = true;
+    assert_eq!(c.failures(r).await, saved);
+    assert_eq!(c.desk_notices().await.len(), 1);
+
+    // What git printed is on standard error alone: the store holds the core's own words for it.
+    let anywhere = "SELECT (SELECT count(*) FROM goals.commit_failures WHERE cause LIKE '%hunter2%' OR cause LIKE '%forge.example%')
+        + (SELECT count(*) FROM talk.notices WHERE data::text LIKE '%hunter2%' OR data::text LIKE '%forge.example%')";
+    let leaked: i64 = c
+        .alpha(async |tx| Ok(tx.query_one(anywhere, &[]).await?.get(0)))
+        .await;
+    assert_eq!(leaked, 0);
+}
+
+#[tokio::test]
+async fn a_goals_end_is_told_once_and_only_after_its_files_are_in_the_desk() {
+    let (c, g, r) = Ctx::setup("failing_end", &["inbox"], None).await;
+    c.passes(vec![], 1).await;
+    let q = "SELECT node_id FROM public.nodes WHERE name = 'box'";
+    let m: Uuid = c
+        .shared(async |tx| Ok(tx.query_one(q, &[]).await?.get(0)))
+        .await;
+    let late = c.prove(g, MachineId(m), &NEWER).await;
+    c.end(g).await;
+    assert!(
+        c.ends_told(g).await.is_empty(),
+        "one run is saved, the other has had no commit pass"
+    );
+    c.passes(vec![full(), full(), full(), full()], 4).await;
+    assert!(
+        c.ends_told(g).await.is_empty(),
+        "while the commit keeps failing"
+    );
+    assert_eq!(c.desk_notices().await.len(), 1);
+
+    // The disk stays full for two days, past the day in which an end is told.
+    let later = "UPDATE goals.goals SET state_at = state_at - interval '2 days' WHERE goal_id = $1";
+    c.shared(async |tx| Ok(tx.execute(later, &[&g.0]).await?))
+        .await;
+    c.passes(vec![full()], 1).await;
+    assert!(c.ends_told(g).await.is_empty());
+
+    c.passes(vec![], 1).await;
+    let told = c.ends_told(g).await;
+    assert_eq!(told.len(), 1, "told once the files are saved");
+    assert!(told[0].contains("ended: done"), "{}", told[0]);
+    for run in [r, late] {
+        let file = format!("notes.md: open file:{}/notes.md", run.0);
+        assert!(told[0].contains(&file), "{}", told[0]);
+    }
+    assert_eq!(c.ends_told(g).await, told, "and never again");
+    let notices = c.desk_notices().await;
+    assert_eq!((notices.len(), notices[0].3), (1, true));
+}
+
+#[tokio::test]
+async fn a_core_with_no_forge_tells_a_goals_end_at_once() {
+    let (c, g, _) = Ctx::setup("no_forge_end", &["inbox"], None).await;
+    c.end(g).await;
+    goals::ends(&c.store, false).await;
+    let q = "SELECT count(*) FROM talk.messages WHERE native #>> '{ended,goal}' = $1";
+    let told: i64 = c
+        .alpha(async |tx| Ok(tx.query_one(q, &[&g.0.to_string()]).await?.get(0)))
+        .await;
+    assert_eq!(told, 1);
+}
+
+#[tokio::test]
+async fn a_served_core_whose_forge_refuses_the_push_holds_the_goals_end_until_it_goes_through() {
+    let (c, g, r) = Ctx::setup("failing_served", &["inbox"], None).await;
+    let hook = c.refuse("inbox");
+    c.end(g).await;
+    let q = "SELECT count(*) FROM talk.messages WHERE native #>> '{ended,goal}' = $1";
+    let told = async || -> i64 {
+        c.alpha(async |tx| Ok(tx.query_one(q, &[&g.0.to_string()]).await?.get(0)))
+            .await
+    };
+    let said = magpie::Reply::Stream(vec!["It is written.".into()], None);
+    let magpie = Magpie::start(vec![said]);
+    let _core = c.core(&magpie, &["--forge", &c.forge.url, "--goal-driver", "on"]);
+    // Two refused passes are a goal pass apart, so the goal driver has looked at the ended goal by then.
+    until("the refused pushes were not kept", async || {
+        c.failures(r).await.first().is_some_and(|f| f.1 >= 2)
+    })
+    .await;
+    let kept = c.failures(r).await;
+    assert_eq!(
+        (kept[0].0.as_str(), kept[0].2),
+        ("git push: permission denied", false)
+    );
+    assert_eq!(told().await, 0, "held while the push is refused");
+
+    fs::remove_file(hook).unwrap();
+    until("the end was never told", async || told().await == 1).await;
+    assert!(
+        c.rows(r)
+            .await
+            .iter()
+            .all(|(_, _, commit)| commit.is_some())
+    );
+    assert!(c.failures(r).await.last().unwrap().2);
+}
+
+#[tokio::test]
+async fn an_end_held_while_no_commit_was_tried_is_told_after_the_first_commit() {
+    let (c, g, r) = Ctx::setup("held_down", &["inbox"], None).await;
+    c.end(g).await;
+    assert!(c.ends_told(g).await.is_empty());
+    // The core is down for two days before its first commit pass, which goes through at once.
+    let later = "UPDATE goals.goals SET state_at = state_at - interval '2 days' WHERE goal_id = $1";
+    c.shared(async |tx| Ok(tx.execute(later, &[&g.0]).await?))
+        .await;
+    c.passes(vec![], 1).await;
+    assert!(c.failures(r).await.is_empty());
+    assert_eq!(
+        c.ends_told(g).await.len(),
+        1,
+        "told once the files are saved"
+    );
+    assert_eq!(c.ends_told(g).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_commit_that_saves_after_a_failure_does_not_block_the_person_marking_the_goal_done() {
+    let (c, g, r) = Ctx::setup("failing_lock", &["inbox"], None).await;
+    c.passes(vec![full()], 1).await;
+    // The person's transaction holds the lock of the events and then writes the rows of the goal's files, the order
+    // every writer of those rows keeps.
+    let other = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let (held, is_held) = tokio::sync::oneshot::channel();
+    let (go, gone) = tokio::sync::oneshot::channel::<()>();
+    let lock = "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+    let person = tokio::spawn(async move {
+        other
+            .shared(async |tx| {
+                tx.execute(lock, &[]).await?;
+                held.send(()).unwrap();
+                gone.await.unwrap();
+                goals::goal_done_by_person(tx, g).await
+            })
+            .await
+    });
+    is_held.await.unwrap();
+    let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    let release = async {
+        until("the saving commit never reached the store", async || {
+            c.shared(async |tx| Ok(tx.query_one(waiting, &[]).await?.get::<_, i64>(0)))
+                .await
+                > 0
+        })
+        .await;
+        go.send(()).unwrap();
+    };
+    tokio::join!(c.passes(vec![], 1), release);
+    person
+        .await
+        .unwrap()
+        .expect("the person's mark was aborted by a deadlock");
+    assert!(
+        c.rows(r)
+            .await
+            .iter()
+            .all(|(_, _, commit)| commit.is_some()),
+        "the record of the commit was aborted by a deadlock"
+    );
+    assert_eq!(c.failures(r).await.last().map(|f| f.2), Some(true));
+}
+
+/// The core's home can sit inside a checkout of another repository (a build folder in a source tree does). The inbox
+/// folder was left half made there, with a `.git` that is no repository, as a core stopped while it made it leaves it
+/// (lina#877). The check-out completes it and changes nothing around the home.
+#[tokio::test]
+async fn checking_out_the_inbox_never_touches_a_repository_around_the_cores_home() {
+    let root = folder("around");
+    // The repository around: one file of its own, committed.
+    let around = root.join("around");
+    fs::create_dir_all(&around).unwrap();
+    git(&root, &["init", "--quiet", "around"]);
+    fs::write(
+        around.join("kept.txt"),
+        "the surrounding repository's own file",
+    )
+    .unwrap();
+    git(&around, &["add", "kept.txt"]);
+    commit_as(
+        &around,
+        "Someone",
+        "someone@example.com",
+        &["-m", "Their work"],
+    );
+    let before = lines(&git(&around, &["rev-parse", "HEAD"]));
+    // A forge whose inbox holds a commit.
+    let forge_dir = root.join("forge");
+    fs::create_dir_all(&forge_dir).unwrap();
+    git(&forge_dir, &["init", "--quiet", "--bare", "inbox.git"]);
+    let seed = root.join("seed");
+    git(
+        &root,
+        &[
+            "clone",
+            "--quiet",
+            forge_dir.join("inbox.git").to_str().unwrap(),
+            "seed",
+        ],
+    );
+    fs::write(seed.join("note.md"), "a note in the Desk").unwrap();
+    git(&seed, &["add", "note.md"]);
+    commit_as(&seed, "Seed", "seed@example.com", &["-m", "A note"]);
+    git(&seed, &["push", "--quiet", "origin", "HEAD"]);
+    // The core's home inside the repository around, its inbox folder half made.
+    let home = around.join("build").join("home");
+    fs::create_dir_all(home.join("desk").join("inbox").join(".git")).unwrap();
+
+    let inbox = home.join("desk").join("inbox");
+    let forge = Git::new(&forge_url(&forge_dir), &home);
+    forge.check_out_inbox().await.unwrap();
+
+    assert_eq!(
+        fs::read_to_string(around.join("kept.txt")).ok().as_deref(),
+        Some("the surrounding repository's own file"),
+        "checking out the inbox wrote over the repository around the core's home"
+    );
+    assert_eq!(lines(&git(&around, &["rev-parse", "HEAD"])), before);
+    assert!(!around.join("note.md").exists());
+    // The working copy left half made is completed and holds the inbox.
+    assert_eq!(
+        fs::read_to_string(inbox.join("note.md")).unwrap(),
+        "a note in the Desk"
+    );
+
+    // A working copy that is complete is kept as it is and follows the inbox.
+    git(&inbox, &["config", "test.kept", "yes"]);
+    fs::write(seed.join("note.md"), "the note, changed").unwrap();
+    commit_as(&seed, "Seed", "seed@example.com", &["-am", "Change it"]);
+    git(&seed, &["push", "--quiet", "origin", "HEAD"]);
+    forge.check_out_inbox().await.unwrap();
+    assert_eq!(
+        fs::read_to_string(inbox.join("note.md")).unwrap(),
+        "the note, changed"
+    );
+    assert_eq!(lines(&git(&inbox, &["config", "test.kept"])), ["yes"]);
+    assert_eq!(lines(&git(&around, &["rev-parse", "HEAD"])), before);
 }

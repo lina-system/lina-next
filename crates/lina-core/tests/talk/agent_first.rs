@@ -4,7 +4,7 @@
 use std::time::SystemTime;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use lina_core::goals::{RoutineChange, cron};
+use lina_core::scheduler::{RoutineChange, cron};
 
 use super::*;
 

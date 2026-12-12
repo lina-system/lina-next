@@ -42,7 +42,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 Ok(saved) => saved,
                 Err(error) => { store::report(&error); return Err(err(store::STORE_FAILED)); }
             };
-            talk::pointed(&ctx.frames, saved.message, Pointer { kind: PointerKind::Report, id: saved.report.clone() }, line, Some(call));
+            talk::pointed(&ctx.frames, saved.message, Pointer::to(PointerKind::Report, saved.report.clone()), line, Some(call));
             Ok(json!({"report_id": saved.report}))
         },
     );

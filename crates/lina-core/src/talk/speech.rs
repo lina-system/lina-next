@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use super::desk_notice as dn;
 use super::tool_notice as tn;
 use crate::memory::channel_notice as cn;
 
@@ -38,6 +39,7 @@ const SPEECH: &[(&str, Speech)] = &[
         cn::silent_request,
         cn::silent_sentence
     ),
+    entry!("desk_failing", dn::ASKING, dn::request, dn::sentence),
 ];
 
 pub(crate) fn speech(kind: &str) -> Option<&'static Speech> {

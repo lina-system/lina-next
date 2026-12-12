@@ -28,6 +28,24 @@ paths:
       operationId: removePairing
       parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PairingRemoved'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /desk/access:
+    get:
+      operationId: getDeskAccess
+      description: 'Who may read or edit one Desk file now (lina#26). The answer names agents and what each may do, and nothing of their conversations or memory.'
+      parameters: [{name: repo, in: query, required: true, schema: {type: string}}, {name: path, in: query, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskAccess'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ErrorResponse'}}
+  /desk/access/allow:
+    post:
+      operationId: allowDeskAccess
+      description: 'The owner allows one agent one file, from an owner device. Code file_replaced (409): another file is at the path than the one the request names, and nothing is allowed. Codes unknown_repo, unknown_file, unknown_agent (404), invalid_access (400).'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskAllow'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskAllowed'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskFileReplaced'}}}}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ErrorResponse'}}
+  /desk/access/revoke:
+    post:
+      operationId: revokeDeskAccess
+      description: 'The owner takes back what an agent was allowed at a path, from an owner device. What an agent reads as the keeper of a goal is no allowance and stays.'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskRevoke'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskRevoked'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
 components:
   parameters:
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
@@ -47,4 +65,37 @@ components:
     ConnectionsView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/Connection'}}}}
     Connection: {type: object, additionalProperties: false, required: [name, vault, ok, at, error], properties: {name: {type: string}, vault: {type: string}, ok: {type: boolean}, at: {type: integer}, error: {type: string, nullable: true}}}
     PairingsView: {type: object, additionalProperties: false, required: [version, at, pairings], properties: {version: {type: integer}, at: {type: number}, pairings: {type: array, items: {$ref: '#/components/schemas/Pairing'}}}}
+    DeskAccess:
+      type: object
+      additionalProperties: false
+      required: [repo, path, file, agents]
+      properties:
+        repo: {type: string}
+        path: {type: string}
+        file: {type: string, description: 'Names the file that is at the path now, whatever its content. Another file that takes the path has another. Send it back with an allowance.'}
+        agents:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [agent, can, by, granted_at]
+            properties:
+              agent: {type: string}
+              can: {type: string, enum: [read, edit], description: 'edit includes read.'}
+              by: {type: string, enum: [owner, core, goal], description: 'owner: allowed from an owner device. core: a file the core made for a view of this agent. goal: the file is a result of a goal this agent keeps, which is no allowance and is not taken back here.'}
+              granted_at: {type: integer, nullable: true, description: 'Seconds since the epoch. Null for goal.'}
+    DeskAllow:
+      type: object
+      additionalProperties: false
+      required: [repo, path, file, agent, can]
+      properties:
+        repo: {type: string, description: 'The inbox or an area.'}
+        path: {type: string}
+        file: {type: string, description: 'The file the screen showed, as GET /desk/access named it.'}
+        agent: {type: string}
+        can: {type: string, enum: [read, edit]}
+    DeskAllowed: {type: object, additionalProperties: false, required: [agent, can], properties: {agent: {type: string}, can: {type: string, enum: [read, edit]}}}
+    DeskFileReplaced: {type: object, additionalProperties: false, required: [error, file], properties: {error: {type: object, required: [code, message], properties: {code: {type: string, enum: [file_replaced]}, message: {type: string}}}, file: {type: string, description: 'The file that is at the path now.'}}}
+    DeskRevoke: {type: object, additionalProperties: false, required: [repo, path, agent], properties: {repo: {type: string}, path: {type: string}, agent: {type: string}}}
+    DeskRevoked: {type: object, additionalProperties: false, required: [revoked], properties: {revoked: {type: boolean, description: 'False when the agent was allowed nothing there.'}}}
     PairingRemoved: {type: object, additionalProperties: false, required: [ok, removed], properties: {ok: {type: boolean}, removed: {type: boolean}}}

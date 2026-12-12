@@ -30,15 +30,27 @@ async fn call(
 ) {
     o.execute("INSERT INTO public.model_calls (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, failed) VALUES ($1, $2, $3, 'test-model', $4::jsonb, to_timestamp($5::float8), 10, $4::jsonb IS NULL)", &[&a, &p, &t, &u, &at]).await.unwrap();
 }
+/// An embedding request of `agent`, of one text.
+async fn embed_call(o: &Client, a: &str, p: &str, u: Option<Value>, failed: bool, at: f64) {
+    o.execute("INSERT INTO public.model_calls (agent_id, purpose, model, usage, started_at, duration_ms, failed, texts) VALUES ($1, $2, 'test-model', $3::jsonb, to_timestamp($4::float8), 10, $5, 1)", &[&a, &p, &u, &at, &failed]).await.unwrap();
+}
 fn tok(n: i64) -> Option<Value> {
     Some(json!({"total_tokens": n}))
 }
-fn ymd(t: i64, w: i64, m: i64) -> Value {
-    json!({"today": t, "week": w, "month": m})
+fn each(n: i64) -> Value {
+    json!({"today": n, "week": n, "month": n})
 }
-fn row(n: &str, t: i64, w: i64, m: i64) -> Value {
-    json!({"agent": n, "today": t, "week": w, "month": m})
+/// Tokens per window, and the calls they leave out (the same count in every window): with no usage, and failed.
+fn ymd(t: i64, w: i64, m: i64, unmeasured: i64, failed: i64) -> Value {
+    json!({"today": t, "week": w, "month": m, "unmeasured": each(unmeasured), "failed": each(failed)})
 }
+fn row(n: &str, t: i64, w: i64, m: i64, unmeasured: i64, failed: i64) -> Value {
+    let mut r = ymd(t, w, m, unmeasured, failed);
+    r["agent"] = json!(n);
+    r
+}
+/// Every core started on a mock that serves no vectors leaves the failed row of its startup check, of no agent.
+const PROBE_FAILED: i64 = 1;
 
 #[tokio::test]
 async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_week_and_month() {
@@ -137,8 +149,9 @@ async fn each_agent_gets_the_tokens_of_its_complete_turns_in_the_persons_day_wee
     let body: Value = ans.json().await.unwrap();
     eq! { (&body["version"], &body["zone"], &body["refinersIncluded"]), (&json!(1), &json!(ZONE), &json!(true)) };
     ok! { body["at"].is_number(), "{body}" };
-    eq! { body["agents"], json!([row("alpha", d, w, m), row("beta", 1000, 1000, 1000), row("gamma", 0, 0, 0)]) };
-    eq! { body["total"], ymd(d + 1000, w + 1000, m + 1000) };
+    // Two complete turns of alpha's today have no usage object: no usage, and a number in its place.
+    eq! { body["agents"], json!([row("alpha", d, w, m, 2, 0), row("beta", 1000, 1000, 1000, 0, 0), row("gamma", 0, 0, 0, 0, 0)]) };
+    eq! { body["total"], ymd(d + 1000, w + 1000, m + 1000, 2, PROBE_FAILED) };
     ok! { magpie.requests().iter().all(|r| !r.path.contains("usage")), "asked magpie" };
     eq! { get(&core, Some(&etag)).await.status(), 304 };
 }
@@ -185,15 +198,72 @@ async fn the_calls_are_summed_by_agent_and_purpose_and_a_turn_with_calls_is_not_
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&db, &magpie);
     let body: Value = get(&core, None).await.json().await.unwrap();
-    eq! { body["agents"], json!([row("alpha", 642, 642, 642), row("beta", 5011, 5011, 5011)]) };
-    eq! { (&body["noAgent"], &body["total"]), (&ymd(7, 7, 7), &ymd(642 + 5011 + 7, 642 + 5011 + 7, 642 + 5011 + 7)) };
+    // alpha's turn call with no usage failed.
+    eq! { body["agents"], json!([row("alpha", 642, 642, 642, 0, 1), row("beta", 5011, 5011, 5011, 0, 0)]) };
+    let all = 642 + 5011 + 7;
+    eq! { (&body["noAgent"], &body["total"]), (&ymd(7, 7, 7, 0, PROBE_FAILED), &ymd(all, all, all, 0, 1 + PROBE_FAILED)) };
     let p: Vec<Value> = [
-        ("comparison", 7),
-        ("goal_turn", 5011),
-        ("summary", 42),
-        ("turn", 600),
+        ("comparison", 7, 0),
+        ("goal_turn", 5011, 0),
+        ("probe", 0, PROBE_FAILED),
+        ("summary", 42, 0),
+        ("turn", 600, 1),
     ]
-    .map(|(p, t)| json!({"purpose": p, "today": t, "week": t, "month": t}))
+    .map(|(p, t, f)| {
+        let mut r = ymd(t, t, t, 0, f);
+        r["purpose"] = json!(p);
+        r
+    })
+    .into();
+    eq! { body["purposes"], Value::Array(p) };
+}
+
+#[tokio::test]
+async fn a_sum_tells_calls_with_no_usage_and_failed_calls_apart_from_a_measured_zero() {
+    let db = db_init(
+        "usage_agents_unmeasured",
+        &["alpha", "beta", "delta", "gamma"],
+    );
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let o = owner(&db).await;
+    let now: f64 = o
+        .query_one("SELECT extract(epoch FROM now())::float8", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let when = now - 1.0;
+    // alpha: no call reported usage, though two carried an object with no token count in it. beta: one of two did.
+    // gamma: the gateway reported zero. delta: the call failed.
+    for _ in 0..2 {
+        embed_call(&o, "alpha", "index", None, false, when).await;
+    }
+    for blank in [
+        json!({}),
+        json!({"prompt_tokens": null, "total_tokens": null}),
+    ] {
+        embed_call(&o, "alpha", "index", Some(blank), false, when).await;
+    }
+    embed_call(&o, "beta", "index", tok(30), false, when).await;
+    embed_call(&o, "beta", "index", None, false, when).await;
+    let zero = json!({"prompt_tokens": 0, "total_tokens": 0});
+    embed_call(&o, "gamma", "search", Some(zero), false, when).await;
+    embed_call(&o, "delta", "search", None, true, when).await;
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&db, &magpie);
+    let body: Value = get(&core, None).await.json().await.unwrap();
+    eq! { body["agents"], json!([row("alpha", 0, 0, 0, 4, 0), row("beta", 30, 30, 30, 1, 0), row("delta", 0, 0, 0, 0, 1), row("gamma", 0, 0, 0, 0, 0)]) };
+    eq! { (&body["noAgent"], &body["total"]), (&ymd(0, 0, 0, 0, PROBE_FAILED), &ymd(30, 30, 30, 5, 1 + PROBE_FAILED)) };
+    let p: Vec<Value> = [
+        ("index", 30, 5, 0),
+        ("probe", 0, 0, PROBE_FAILED),
+        ("search", 0, 0, 1),
+    ]
+    .map(|(p, t, u, f)| {
+        let mut r = ymd(t, t, t, u, f);
+        r["purpose"] = json!(p);
+        r
+    })
     .into();
     eq! { body["purposes"], Value::Array(p) };
 }

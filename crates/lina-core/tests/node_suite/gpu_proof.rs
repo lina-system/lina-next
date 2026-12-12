@@ -3,7 +3,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use lina_core::goals::{MachineId, Needs};
+use lina_core::goals::Needs;
+use lina_core::nodes::MachineId;
 use serde_json::Value;
 
 use super::lina_node::Runner;

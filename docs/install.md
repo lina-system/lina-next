@@ -99,7 +99,21 @@ upgrade command with automated rollback is tracked in #554.
    existing file):
 
    ```sh
-   ./lina-core storage backup <backup folder> --forge "file://$HOME/lina-server/repos/{repo}.git"
+   ./lina-core storage backup <backup folder> --forge "file://$HOME/lina-server/repos/{repo}.git" --store-container lina-server-db-1
+   ./lina-core data report before-<version>.json
+   ```
+
+   `--store-container` takes the dump with the `pg_dump` inside the store's container, since the store runs in Docker
+   and the machine needs no PostgreSQL tools: `lina-server-db-1` is the container of an install made by the install
+   command. A store started with `docker run` as the `v0.0.1-alpha.1.1` README did is `lina-server-db`. Leave the flag
+   out only when `pg_dump` of the store's major version is on this machine.
+
+   The `lina-core` of `v0.0.1-alpha.1.1` has no `--store-container`. Upgrading from it, take the backup by hand:
+
+   ```sh
+   mkdir -p <backup folder> && docker exec lina-server-db pg_dump -U lina -d lina -Fc > <backup folder>/db.dump
+   docker exec -i lina-server-db pg_restore --list < <backup folder>/db.dump > /dev/null && echo dump-ok
+   tar -C ~/lina-server -cf <backup folder>/repos.tar repos
    ./lina-core data report before-<version>.json
    ```
 
@@ -136,12 +150,32 @@ upgrade command with automated rollback is tracked in #554.
    ```
 
    `data report --before` exits `0` only on `only additions` (a reviewed drop migration such as `0204` lists its dropped
-   tables under `missing`; verify any mismatch against `services/store/migrations/`). If a check fails unexpectedly, or
+   tables under `missing`; verify any mismatch against `services/store/migrations/`). A store that `migrate` took past
+   `0212` lists `public.events` as `rewritten by a migration`: `0212` renames the source of the goals domain's events
+   from `work` to `goals`, and the report accepts exactly the rows that migration wrote, with nothing else changed.
+   `data read-back` starts the engine from a folder in `TMPDIR` (`/tmp` when unset); where `/tmp` does not allow
+   programs to run (`noexec`), the engine never starts and every agent fails with `no_hello`, so run it with
+   `TMPDIR=~/lina-server/tmp` (make the folder first). If a check fails unexpectedly, or
    if the new release does not serve as expected, follow [The way back](core/engine.md#the-way-back): stop
    `lina-core`, drop the database, restore `<backup folder>/<UTC date>/db.dump` with
-   `pg_restore --create --dbname postgres <backup>` as the owner role (never pass `--no-owner`), run
-   `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous release
-   binaries, `skills/`, and `app/`, and start the previous build. A dump taken before store migration `0204` names a
+   `pg_restore --create --dbname postgres <backup>` as the owner role (never pass `--no-owner`), with the store's
+   container's own tools when the machine has none:
+
+   ```sh
+   docker exec lina-server-db-1 dropdb -U lina --force lina
+   docker exec -i lina-server-db-1 pg_restore -U lina --create --dbname postgres < <backup folder>/<UTC date>/db.dump
+   ```
+
+   A server upgraded from `v0.0.1-alpha.1.1` with the hand backup above has its store in `lina-server-db` and its dump
+   in `<backup folder>/db.dump`:
+
+   ```sh
+   docker exec lina-server-db dropdb -U lina --force lina
+   docker exec -i lina-server-db pg_restore -U lina --create --dbname postgres < <backup folder>/db.dump
+   ```
+
+   Then run `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous
+   release binaries, `skills/`, and `app/`, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
    ([docs/store.md](store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-engine` on each
    node.

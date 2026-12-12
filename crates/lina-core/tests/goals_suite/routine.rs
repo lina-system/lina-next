@@ -1,7 +1,7 @@
 use std::process::Command;
 
 use chrono::{DateTime, Utc};
-use lina_core::goals::cron::{RoutineError, next_slot};
+use lina_core::scheduler::cron::{RoutineError, next_slot};
 
 fn instant(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).unwrap().to_utc()

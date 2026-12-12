@@ -1,6 +1,6 @@
 //! Notices (lina#1655): one line an agent tells the person, never a to-do and never a card.
 
-use lina_core::goals;
+use lina_core::nodes;
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::{self, Notice};
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ async fn start_box(
     replies: Vec<Reply>,
 ) -> (super::support::Database, Store, Magpie, Core) {
     let (db, s) = setup_store(db).await;
-    sh! { s, |tx| goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", Duration::from_secs(600)).await?; goals::machine_join(tx, "box", "box-token").await?; Ok(()) };
+    sh! { s, |tx| nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "box", Duration::from_secs(600)).await?; nodes::machine_join(tx, "box", "box-token").await?; Ok(()) };
     let m = Magpie::start(replies);
     let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
     (db, s, m, c)
@@ -186,6 +186,18 @@ async fn a_tool_notice_with_no_kept_sentence_reads_in_the_persons_language() {
     let db = "contract_notice_tool_language";
     let b = box_fail(db, ls, Some("기차표"), c, f, "작동이").await;
     eq! { b.read["notices"][0]["sentence"] => format!("box에서 {}부터 claude 작동이 멈췄습니다.", b.day); }
+}
+
+#[tokio::test]
+async fn a_desk_notice_reads_that_the_files_are_not_saved_yet_and_why() {
+    let (_db, store, _m, core) = setup_core("contract_notice_desk", vec![]).await;
+    let (goal, _) = goal(&store, "alpha", "Plan the trip").await;
+    let data = json!({"run": "6f1d2c3a-0000-4000-8000-000000000581", "task": "Write it", "cause": "git push: no space left on device"});
+    sh! { store, |tx| talk::notice_add(tx, &AgentId::new("alpha"), Notice::DeskFailing(&data), Some(goal.0)).await };
+    let read = notices(&core).await;
+    let said =
+        "The files of Write it are not saved to the Desk yet: git push: no space left on device.";
+    check!(&read["notices"][0]; "kind" => "desk_failing", "agent" => "alpha", "sentence" => said, "item_id" => json!(goal.0), "data" => data, "read" => false);
 }
 
 #[tokio::test]

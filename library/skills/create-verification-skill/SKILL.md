@@ -10,7 +10,7 @@ Every serious project needs a scripted way to drive the real app and prove behav
 
 ## 1. Interview the repo, not the person
 
-Answer these from the codebase and only ask the person what you cannot observe:
+Answer these from the codebase. Write what it cannot show into the generated skill as an assumption on the likeliest answer, and ask only for what the run cannot go on without, such as a sign-in only the person holds:
 
 - **Surface:** what does a user actually touch? A web UI, a CLI/TUI, a desktop app, an API, a mobile app, a library? A repo can have several; pick the primary one and note the rest.
 - **Run:** how does the app start locally? Prefer the repo's own documented dev command (package scripts, Makefile, README quickstart). Note ports, env vars, seed data, auth.

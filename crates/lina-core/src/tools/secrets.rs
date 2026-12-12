@@ -94,6 +94,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "once": {"type": "boolean", "description": "For share: true for a link that opens once"}
             }, "action"),
             step: Step::Other,
+            step_of: None,
             preview: Box::new(|args| {
                 let action = arg_str(args, "action");
                 args["title"].as_str().map_or_else(|| action.to_owned(), |t| format!("{action} {t}"))

@@ -54,7 +54,7 @@ export const W = {
   talkBusy: "에이전트가 바쁨", talkDown: "에이전트 연결 안 됨", talkNoAgent: "맡은 에이전트 없음",
   assignedBot: (name: string) => `맡은 에이전트${SEP}${name}`, forwardedFrom: (from: string) => `전달됨${SEP}${from}`, talkTooLong: "글은 4000자까지", talkFailed: "답을 받지 못함", talkUnsent: "보내지 못함", talkUnsentTurn: "보내지 못한 메시지", talkResend: "다시 보내기",
   talkPicturesTooLarge: "사진은 20MB까지", talkAttachPicture: "사진 붙이기", talkAttached: "붙인 것", talkReferenceList: "파일과 주소",
-  talkPictureNo: (n: number) => `사진 ${n}`, talkRemovePicture: (n: number) => `사진 ${n} 빼기`, talkRemoveReference: (target: string) => `${target} 빼기`,
+  talkPictureNo: (n: number) => `사진 ${n}`, talkRemovePicture: (n: number) => `사진 ${n} 빼기`, talkRemoveReference: (target: string) => `${target} 빼기`, talkViewReference: "도구",
   talkSentPicture: (n: number) => `보낸 사진 ${n}`, talkPictureFailed: "사진을 불러오지 못함",
   talkFailedCause: {
     refused: "모델이 요청을 거절함", unreachable: "모델에 연결 안 됨", limit: "사용 한도 도달",
@@ -161,11 +161,13 @@ export const stepTook = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
 export const STEP_DONE_WORD: Readonly<Record<ToolStep, string>> = {
   searching_the_web: "웹 검색", reading_a_page: "페이지 읽기", running_a_command: "명령 실행", reading_a_file: "파일 보기",
   writing_a_file: "파일 쓰기", todo_list: "할 일 정리", goal: "목표", memory: "기억 찾기", report: "보고서", asking_the_person: "질문", other: "작업",
+  making_a_view: "도구 만들기", opening_a_view: "도구 열기", changing_a_view: "도구 고치기", removing_a_view: "도구 지우기",
 };
 export const STEP_WORD: Readonly<Record<ToolStep, string>> = {
   searching_the_web: "웹에서 찾는 중", reading_a_page: "페이지 읽는 중", running_a_command: "명령 실행 중",
   reading_a_file: "파일 보는 중", writing_a_file: "파일 쓰는 중", todo_list: "할 일 정리하는 중",
   goal: "목표로 넘기는 중", memory: "기억 찾는 중", report: "보고서 쓰는 중", asking_the_person: "물어보는 중", other: "작업 중",
+  making_a_view: "도구 만드는 중", opening_a_view: "도구 여는 중", changing_a_view: "도구 고치는 중", removing_a_view: "도구 지우는 중",
 };
 export const NOW_WORD = { item: "다른 일을 기다리는 중", agent: "다른 에이전트를 기다리는 중", review: "검증 중", gate: "검사를 기다리는 중", time: "정한 시각을 기다리는 중" } as const;
 export const DETAIL_WORD = { more: "더 보기", close: "접기" };
@@ -174,3 +176,5 @@ export const STOP_WORD = {
   timeWait: "시각 대기", timeWaitUntil: (time: string) => `시각 대기 · ${time}`,
 };
 export const ROUND9_WORD = { talkWith: (name: string) => `${name} 대화` };
+// Views an agent makes for a piece of work (lina#25): states of a view's parts and its few buttons.
+export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowRead: "읽기 허용", allowEdit: "편집 허용", revoke: "회수", canRead: "읽기", canEdit: "편집", unchecked: "확인 안 됨", fileReplaced: "파일 바뀜", goalResult: "목표 결과", notOwnerDevice: "이 기기에서는 바꿀 수 없음", shareAll: "모두 적용", shareSome: "일부만 적용", shareNone: "적용 안 됨", cannotSave: "저장할 수 없음", view: "도구", views: "도구", originals: "원본", noAccess: "권한 없음", unsupported: "미지원", all: "전체", add: "추가", save: "저장", conflict: "저장 충돌", saveFailed: "저장 실패", memo: "메모", gone: "열 수 없음" } as const;

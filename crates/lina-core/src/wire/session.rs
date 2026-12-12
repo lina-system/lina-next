@@ -269,6 +269,11 @@ impl Session {
     }
 
     #[rustfmt::skip]
+    pub fn counted(&mut self, id: String) -> Vec<Act> {
+        if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Counted { id })] } else { Vec::new() }
+    }
+
+    #[rustfmt::skip]
     pub fn stop(&mut self) -> Vec<Act> {
         match &mut self.phase {
             Phase::Starting { said, .. } if !said.is_empty() => {

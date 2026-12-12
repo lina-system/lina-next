@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lina_core::goals::{self, Ask, Claimed, End, MachineId};
+use lina_core::goals::{self, Claimed, End};
+use lina_core::nodes::{self, Ask, MachineId};
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -29,7 +30,7 @@ impl Served {
         let db = db_init(name, &["alpha"]);
         let s = store(&db, 1).await;
         let m = sh! { &s, |tx| {
-            let m = goals::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?.unwrap();
+            let m = nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "code-1", Duration::from_secs(60)).await?.unwrap();
             tx.execute("UPDATE public.nodes SET tools = '{\"codex\": {}, \"claude\": {}}' WHERE node_id = $1", &[&m.0]).await?;
             Ok(m)
         } };
@@ -175,7 +176,7 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_tool_with_no_address
         .await,
     );
     eq! { s.events().await, evs(2) };
-    let end = async |st: &str| sh! { &s.s, |tx| goals::machine_ask_end(tx, "box", Ask::SignIn { tool: "codex" }, st).await };
+    let end = async |st: &str| sh! { &s.s, |tx| nodes::machine_ask_end(tx, "box", Ask::SignIn { tool: "codex" }, st).await };
     ok! { !end(ADDRESS).await, "an address is not one word" };
     eq! { s.events().await, evs(2) };
     ok! { end("signed_in").await };

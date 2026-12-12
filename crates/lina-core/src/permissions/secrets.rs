@@ -135,6 +135,14 @@ pub struct Entry {
     pub file: bool,
 }
 
+/// Why a run whose task asks for an item as a file does not start: a run is given values only in variables,
+/// and a path variable must never be handed the value itself.
+pub fn in_a_file(item: &str, env: &str) -> String {
+    format!(
+        "secrets: \"{item}\" is asked for as a file in {env}, and a run is given values only in variables; it did not start"
+    )
+}
+
 pub struct Field {
     pub label: String,
     pub value: Secret,

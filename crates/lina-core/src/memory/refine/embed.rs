@@ -1,7 +1,7 @@
 //! The embed refiner: embeds rows newest-first and records rows refused as too long.
 
 use crate::memory::refine::{self, Refiner};
-use crate::model::{self, Embed as _, Embedding, MAX_TEXT, Magpie, ModelError};
+use crate::model::{self, Embed as _, EmbedFor, Embedding, MAX_TEXT, Magpie, ModelError};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::failure::Cause;
 
@@ -69,9 +69,18 @@ impl Refiner for Vectors<'_> {
         u32::try_from(output.skipped.len()).unwrap_or(u32::MAX)
     }
 
-    async fn refine(&self, _: &Magpie, _: &AgentId, batch: &Vec<Row>) -> Option<Stored> {
+    async fn refine(&self, _: &Magpie, agent: &AgentId, batch: &Vec<Row>) -> Option<Stored> {
         let texts: Vec<String> = batch.iter().map(|r| r.text.clone()).collect();
-        match self.0.embed(&texts).await {
+        match self
+            .0
+            .embed(
+                &texts,
+                EmbedFor::Index {
+                    agent: agent.clone(),
+                },
+            )
+            .await
+        {
             Ok(vectors) => Some(Stored {
                 rows: batch.clone(),
                 vectors,
@@ -82,7 +91,7 @@ impl Refiner for Vectors<'_> {
                 vectors: Vec::new(),
                 skipped: batch.clone(),
             }),
-            Err(ModelError::TooLong { .. }) => self.isolate(batch).await,
+            Err(ModelError::TooLong { .. }) => self.isolate(agent, batch).await,
             Err(error) => {
                 handle_error(self.0, texts.len(), error);
                 None
@@ -124,10 +133,19 @@ impl Refiner for Vectors<'_> {
 }
 
 impl Vectors<'_> {
-    async fn isolate(&self, batch: &[Row]) -> Option<Stored> {
+    async fn isolate(&self, agent: &AgentId, batch: &[Row]) -> Option<Stored> {
         let (mut rows, mut vectors, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
         for row in batch {
-            match self.0.embed(std::slice::from_ref(&row.text)).await {
+            match self
+                .0
+                .embed(
+                    std::slice::from_ref(&row.text),
+                    EmbedFor::Index {
+                        agent: agent.clone(),
+                    },
+                )
+                .await
+            {
                 Ok(mut found) => {
                     rows.push(row.clone());
                     vectors.push(found.pop()?);

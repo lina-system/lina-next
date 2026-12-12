@@ -18,8 +18,10 @@ import { readDetailsLinkPath } from "../packages/coding-agent/src/tools/read";
 import { earlierCalls, OBSERVED_BY } from "../packages/coding-agent/src/tools/earlier-calls";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
+import { isToolSearch } from "./tool-search";
 import { type EngineFrame, type HostToolSpec, type MaskedFrame, type MaskQuote, sendFrame, type ToolResultFrame, type VerdictFrame } from "./frames";
 import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import type { SubagentGate } from "./subagents";
 import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
 import searchLeftOut from "./search-left-out.md" with { type: "text" };
@@ -49,7 +51,7 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 	return specs.map(spec => ({
 		name: spec.name, label: spec.name, description: spec.description,
 		parameters: normalizeSchemaForMCP(spec.parameters) as TSchema,
-		approval: "read", strict: false, refuseUnknownArgs: true, loadMode: "essential",
+		approval: "read", strict: false, refuseUnknownArgs: true, loadMode: spec.load_mode,
 		async execute(toolCallId, params, _onUpdate, ctx, signal) {
 			await earlierCalls(ctx, signal, OBSERVED_BY.read);
 			const result = await results.request(id => ({
@@ -69,7 +71,7 @@ function localFile(root: string, target: string): string {
 	return file.startsWith(root + path.sep) ? file : target;
 }
 
-export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts: Replies<VerdictFrame>): ExtensionFactory {
+export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts: Replies<VerdictFrame>, gate: SubagentGate): ExtensionFactory {
 	return pi => {
 		// A subagent and the session can carry the same call id, so a call is keyed by its agent as well.
 		const key = (agent: string, call: string) => `${agent}\0${call}`;
@@ -92,7 +94,9 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			const k = key(ctx.agent.id, event.toolCallId), args = unasked.get(k);
 			hooked.delete(k);
 			if (!unasked.delete(k)) return;
-			sendFrame({ type: "unasked", call: event.toolCallId, tool: event.toolName, arguments: args, ...(ctx.agent.kind === "sub" && { subagent: true as const }) });
+			// A subagent's next request waits for the core to count this call (lina#844).
+			const subagent = ctx.agent.kind === "sub" && { subagent: true as const, id: gate.told(ctx.agent.id) };
+			sendFrame({ type: "unasked", call: event.toolCallId, tool: event.toolName, arguments: args, ...subagent });
 		});
 		pi.on("tool_call", async (event, ctx) => {
 			hooked.add(key(ctx.agent.id, event.toolCallId));
@@ -110,7 +114,7 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			const server = (tool as { mcpServerName?: unknown }).mcpServerName;
 			const answer = await verdicts.request(id => ({
 				type: "ask", id, call: event.toolCallId, tool: event.toolName, arguments: input, tier: resolveToolTier(tool, input),
-				...(targets.length > 0 && { targets }), ...(typeof server === "string" && { server }), ...(subagent && { subagent }),
+				...((targets.length > 0 || isToolSearch(tool)) && { targets }), ...(typeof server === "string" && { server }), ...(subagent && { subagent }),
 			}));
 			if (answer.verdict === "allow" && answer.note !== undefined) notes.set(key(ctx.agent.id, event.toolCallId), answer.note);
 			return answer.verdict === "allow" ? undefined : { block: true, reason: answer.reason ?? "The core did not allow this tool call." };

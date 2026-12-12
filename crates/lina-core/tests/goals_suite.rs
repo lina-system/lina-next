@@ -70,6 +70,8 @@ mod settings;
 mod todo;
 #[path = "goals_suite/usage_agents.rs"]
 mod usage_agents;
+#[path = "goals_suite/views.rs"]
+mod views;
 
 #[allow(dead_code)]
 mod helpers {
@@ -79,9 +81,10 @@ mod helpers {
 
     use crate::magpie::Magpie;
     use lina_core::goals::{
-        self as cg, EndedBy, Facts, GoalId, Gpu, NewRun, NewTask, NewTodo, OpenedBy, Os,
-        Permissions, RunId, StartedBy, TaskId, TaskKind, TodoId,
+        self as cg, EndedBy, GoalId, NewRun, NewTask, NewTodo, OpenedBy, RunId, StartedBy, TaskId,
+        TaskKind, TodoId,
     };
+    use lina_core::nodes::{Facts, Gpu, Os, Permissions};
     use lina_core::settings::{self, SettingsEdit, SettingsWrite};
     use lina_core::store::{AgentId, Store, StoreError, Transaction};
     use reqwest::{Method, RequestBuilder};

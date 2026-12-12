@@ -45,7 +45,7 @@ pub struct Roots<'a> {
     pub scratch: Option<&'a Path>,
     /// The role of the agent whose turn this is: a skill another role has is not its to read.
     pub role: &'a str,
-    /// The names an `ssh` target may give one of the person's own machines (`goals::own_hosts`, lina#614).
+    /// The names an `ssh` target may give one of the person's own machines (`nodes::own_hosts`, lina#614).
     pub own: &'a [String],
 }
 

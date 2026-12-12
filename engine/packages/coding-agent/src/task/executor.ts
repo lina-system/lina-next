@@ -5897,8 +5897,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 
 			monitor.setActiveSession(session);
 			if (hosted) {
-				session.agent.addBeforeModelCall(() => {
-					const stop = hosted.beforeRequest(id, session.agent);
+				session.agent.addBeforeModelCall(async (_context, signal) => {
+					const stop = await hosted.beforeRequest(id, session.agent, signal);
 					if (stop) hostStop = stop.reason;
 					return stop;
 				});
