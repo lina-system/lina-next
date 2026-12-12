@@ -427,8 +427,8 @@ async fn a_to_do_merged_by_same_as_takes_the_new_assigned_agent_and_leaves_the_e
     assert_eq!(rows, [("alpha".to_owned(), Some("gamma".to_owned()))]);
 
     post(&core, "beta", "What is open?").await;
-    post(&core, "gamma", "What is open?").await;
     assert!(todos_after(&m, "l_beta").is_empty());
+    post(&core, "gamma", "What is open?").await;
     let listed = todos_after(&m, "l_gamma");
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert!(
