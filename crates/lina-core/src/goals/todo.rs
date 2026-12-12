@@ -8,8 +8,8 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::{
-    Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TodoId, decision_add, emit, event, exec,
-    exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
+    Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TodoId, decision_add, emit, event,
+    exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
 };
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -472,7 +472,13 @@ pub async fn todo_prepare(
     lock_exec_event(
         tx,
         PREPARE,
-        &[&todo.0, &by.as_str(), &prepared.line, &file, &prepared.needs],
+        &[
+            &todo.0,
+            &by.as_str(),
+            &prepared.line,
+            &file,
+            &prepared.needs,
+        ],
         Kind::Todo,
         todo.0,
     )

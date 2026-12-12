@@ -240,8 +240,17 @@ async fn an_item_reads_its_assigned_agent_and_prepared_record_and_keeps_the_agen
     let handed = item_of(&core, todo).await;
     eq! { (&handed["todo"]["assignedAgent"], &handed["agent"], record(&handed)), (&json!("gamma"), &json!("alpha"), record(&replaced)), "{handed}" };
 
-    let listed: Value = api_get(&core, "/goals/items?on_person=true").await.json().await.unwrap();
-    let entry = listed["items"].as_array().unwrap().iter().find(|i| i["id"] == json!(todo.0.to_string())).unwrap();
+    let listed: Value = api_get(&core, "/goals/items?on_person=true")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let entry = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == json!(todo.0.to_string()))
+        .unwrap();
     eq! { &entry["todo"], &handed["todo"] };
 
     ok! { sh! { &s, |tx| cg::todo_close(tx, todo, Some("Signed."), EndedBy::Person, None).await } };

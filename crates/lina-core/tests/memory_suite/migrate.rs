@@ -287,7 +287,8 @@ async fn migration_0255_keeps_an_open_to_do_and_reads_it_as_a_new_one_does() {
     old.migrate("lina");
     let after: Value = q1! { c, row };
     eq! { after, before, "the row is as it was" };
-    let bare: bool = q1! { c, "SELECT assigned_agent IS NULL AND prepared IS NULL FROM goals.todos" };
+    let bare: bool =
+        q1! { c, "SELECT assigned_agent IS NULL AND prepared IS NULL FROM goals.todos" };
     ok! { bare };
     let migrated = Store::connect(&old.app_dsn("lina"), 1).await.unwrap();
 
@@ -307,7 +308,10 @@ async fn migration_0255_keeps_an_open_to_do_and_reads_it_as_a_new_one_does() {
         held: false,
         opened_by: OpenedBy::Agent,
     };
-    let todo = shared(&fresh, async |tx| goals::todo_open(tx, &AgentId::new("alpha"), opened).await).await;
+    let todo = shared(&fresh, async |tx| {
+        goals::todo_open(tx, &AgentId::new("alpha"), opened).await
+    })
+    .await;
     eq! { item_read(&migrated, OPEN_TODO).await, item_read(&fresh, todo.unwrap().0).await };
 }
 

@@ -7,7 +7,8 @@ const WHAT: &str = "Review the draft";
 const LINE: &str = "The draft is read.";
 const NOT_ASSIGNED: &str = "no open to-do assigned to you has that id";
 const PREPARE_SENTENCE: &str = "Write the prepared record of an open to-do assigned to you: one sentence for the person on what you have done so far, the file that holds the result, and what still needs the person. It replaces the earlier record and sends nothing. An act that spends money, reaches people or services outside the person's machines, or cannot be undone is never done for it: name it in `needs`.";
-const ASSIGNED_PARAMETER: &str = "The id of the agent that prepares this to-do before the person acts";
+const ASSIGNED_PARAMETER: &str =
+    "The id of the agent that prepares this to-do before the person acts";
 
 fn agents(name: &str, ids: &[&str]) -> Database {
     let db = database(name);
@@ -34,11 +35,15 @@ async fn handed_in(
     let (st, id) = (store(db).await, AgentId::new(keeper));
     let q = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), $1, 'goal', 'You drive one goal.') RETURNING conversation_id";
     let conv: Uuid = st
-        .scoped(&id, async |tx| Ok(tx.query_one(q, &[&keeper]).await?.get(0)))
+        .scoped(&id, async |tx| {
+            Ok(tx.query_one(q, &[&keeper]).await?.get(0))
+        })
         .await
         .unwrap();
     let goal = st
-        .shared(async |tx| goals::goal_open(tx, &id, conv, "Write the notes", "do it", None, None).await)
+        .shared(async |tx| {
+            goals::goal_open(tx, &id, conv, "Write the notes", "do it", None, None).await
+        })
         .await
         .unwrap();
     let task = NewTask {
@@ -86,7 +91,9 @@ async fn todo_open_assigns_an_agent_and_asking_again_keeps_or_replaces_it() {
     const WHY: &str = "The booking waits on it.";
     let ask = |id: &str, extra: Value| {
         let mut args = json!({"what": "Choose the caterer", "why": WHY});
-        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         call1(id, "todo_open", args)
     };
     let r = vec![
@@ -96,46 +103,97 @@ async fn todo_open_assigns_an_agent_and_asking_again_keeps_or_replaces_it() {
         says("Asked."),
         ask("c_gamma", json!({"assigned_agent": "gamma"})),
         says("Asked."),
-        call1("c_unknown", "todo_open", json!({"what": "Pay the deposit", "why": WHY, "assigned_agent": "nobody"})),
+        call1(
+            "c_unknown",
+            "todo_open",
+            json!({"what": "Pay the deposit", "why": WHY, "assigned_agent": "nobody"}),
+        ),
         says("Refused."),
     ];
     let db = agents("talk_todo_assign", &["alpha", "beta", "gamma"]);
     let (m, core) = run(&db, r);
     let rows = async || -> Vec<(String, Option<String>)> {
-        q2(&db, "SELECT keeper, assigned_agent FROM goals.todos ORDER BY created_at", &[]).await
+        q2(
+            &db,
+            "SELECT keeper, assigned_agent FROM goals.todos ORDER BY created_at",
+            &[],
+        )
+        .await
     };
     say(&core, "Find a caterer.").await;
     let sent = m.requests();
     let parameter = &tool(&sent[0].body, "todo_open")["parameters"]["properties"]["assigned_agent"];
-    assert_eq!(parameter, &json!({"type": "string", "description": ASSIGNED_PARAMETER}));
+    assert_eq!(
+        parameter,
+        &json!({"type": "string", "description": ASSIGNED_PARAMETER})
+    );
     let opened = parsed(&m, "c_beta");
     assert!(opened.get("error").is_none(), "{opened}");
-    assert_eq!(rows().await, [("alpha".to_owned(), Some("beta".to_owned()))]);
+    assert_eq!(
+        rows().await,
+        [("alpha".to_owned(), Some("beta".to_owned()))]
+    );
 
     say(&core, "Ask again.").await;
     assert!(parsed(&m, "c_again").get("error").is_none());
-    assert_eq!(rows().await, [("alpha".to_owned(), Some("beta".to_owned()))]);
+    assert_eq!(
+        rows().await,
+        [("alpha".to_owned(), Some("beta".to_owned()))]
+    );
 
     say(&core, "Ask again, and give it to gamma.").await;
     assert_eq!(parsed(&m, "c_gamma")["todo"], opened["todo"]);
-    assert_eq!(rows().await, [("alpha".to_owned(), Some("gamma".to_owned()))]);
+    assert_eq!(
+        rows().await,
+        [("alpha".to_owned(), Some("gamma".to_owned()))]
+    );
 
     say(&core, "Another to-do, for an agent that is not there.").await;
     has! { vs(&parsed(&m, "c_unknown"), "error"); "serves no agent 'nobody'", "alpha, beta, gamma" };
-    assert_eq!(rows().await, [("alpha".to_owned(), Some("gamma".to_owned()))]);
+    assert_eq!(
+        rows().await,
+        [("alpha".to_owned(), Some("gamma".to_owned()))]
+    );
 }
 
 #[tokio::test]
 async fn todo_prepare_stores_the_record_for_the_assigned_agent_only_and_sends_nothing() {
     let db = agents("talk_todo_prepare", &["alpha", "beta", "gamma"]);
     let t = open_todo_why(&db, "alpha", WHAT, "The order waits on it.", None, &[]).await;
-    let to_gamma = open_todo_why(&db, "alpha", "Book the hall", "The date waits on it.", None, &[]).await;
-    let nobody = open_todo_why(&db, "alpha", "Pick the music", "The party waits on it.", None, &[]).await;
+    let to_gamma = open_todo_why(
+        &db,
+        "alpha",
+        "Book the hall",
+        "The date waits on it.",
+        None,
+        &[],
+    )
+    .await;
+    let nobody = open_todo_why(
+        &db,
+        "alpha",
+        "Pick the music",
+        "The party waits on it.",
+        None,
+        &[],
+    )
+    .await;
     assign(&db, t, "beta").await;
     assign(&db, to_gamma, "gamma").await;
-    let (goal, mine) = handed_in(&db, "beta", &[("notes.md", None), ("final.md", Some(("inbox", "c0ffee"))), ("RESULT.md", None)]).await;
+    let (goal, mine) = handed_in(
+        &db,
+        "beta",
+        &[
+            ("notes.md", None),
+            ("final.md", Some(("inbox", "c0ffee"))),
+            ("RESULT.md", None),
+        ],
+    )
+    .await;
     let (_, alphas) = handed_in(&db, "alpha", &[("notes.md", None)]).await;
-    let (t_id, prep) = (t.to_string(), |id: &str, args: Value| call1(id, "todo_prepare", args));
+    let (t_id, prep) = (t.to_string(), |id: &str, args: Value| {
+        call1(id, "todo_prepare", args)
+    });
     let refused = rcalls! {
         "r_two" => todo_prepare {"todo": t_id, "line": "The draft is read. The date is set."};
         "r_lines" => todo_prepare {"todo": t_id, "line": "The draft is read.\nThe date is set."};
@@ -150,44 +208,75 @@ async fn todo_prepare_stores_the_record_for_the_assigned_agent_only_and_sends_no
     };
     let r = vec![
         call1("c_lookup", "tool_search", json!({"query": "todo_prepare"})),
-        prep("c_first", json!({"todo": t_id, "line": format!("  {LINE}  "), "needs": "  Your sign-off.  "})),
+        prep(
+            "c_first",
+            json!({"todo": t_id, "line": format!("  {LINE}  "), "needs": "  Your sign-off.  "}),
+        ),
         says("Prepared."),
-        prep("c_file", json!({"todo": t_id, "line": "The draft is read twice.", "file": format!("{}/notes.md", mine.0), "needs": "   "})),
+        prep(
+            "c_file",
+            json!({"todo": t_id, "line": "The draft is read twice.", "file": format!("{}/notes.md", mine.0), "needs": "   "}),
+        ),
         says("Prepared."),
-        prep("c_desk", json!({"todo": t_id, "line": "The draft is read and filed.", "file": format!("{}/final.md", mine.0)})),
+        prep(
+            "c_desk",
+            json!({"todo": t_id, "line": "The draft is read and filed.", "file": format!("{}/final.md", mine.0)}),
+        ),
         says("Prepared."),
         refused,
         says("Refused."),
     ];
     let (m, core) = run(&db, r);
-    let held_back = "SELECT concat_ws('|', shown_at, state, line, auto_at) FROM goals.todos WHERE todo_id = $1";
-    let (stand, messages) = (q1::<String>(&db, held_back, &[&t]).await, db_cnt(&db, "talk.messages WHERE agent_id = 'alpha'").await);
-    let (pushes, notices) = (db_cnt(&db, "public.pushes").await, db_cnt(&db, "talk.notices").await);
+    let held_back =
+        "SELECT concat_ws('|', shown_at, state, line, auto_at) FROM goals.todos WHERE todo_id = $1";
+    let (stand, messages) = (
+        q1::<String>(&db, held_back, &[&t]).await,
+        db_cnt(&db, "talk.messages WHERE agent_id = 'alpha'").await,
+    );
+    let (pushes, notices) = (
+        db_cnt(&db, "public.pushes").await,
+        db_cnt(&db, "talk.notices").await,
+    );
 
     post(&core, "beta", "Prepare the review.").await;
     let lookup = str_in(&m.requests(), "c_lookup");
-    let schema: Value = serde_json::from_str(&lookup).unwrap_or_else(|_| panic!("tool_search returned {lookup}"));
+    let schema: Value =
+        serde_json::from_str(&lookup).unwrap_or_else(|_| panic!("tool_search returned {lookup}"));
     assert_eq!(schema["description"], PREPARE_SENTENCE);
     assert_eq!(parsed(&m, "c_first"), json!({"prepared": t_id}));
     let read = item_json(&core, &t_id).await;
     let at = &prepared(&read)["at"];
     assert!(at.is_i64(), "{read}");
-    assert_eq!(prepared(&read), &json!({"line": LINE, "results": null, "needs": "Your sign-off.", "by": "beta", "at": at}));
+    assert_eq!(
+        prepared(&read),
+        &json!({"line": LINE, "results": null, "needs": "Your sign-off.", "by": "beta", "at": at})
+    );
     assert_eq!(read["agent"], "alpha");
     assert_eq!(read["todo"]["assignedAgent"], "beta");
 
     post(&core, "beta", "Prepare it again with the notes.").await;
     let read = item_json(&core, &t_id).await;
     assert_eq!(
-        (&prepared(&read)["line"], &prepared(&read)["needs"], &prepared(&read)["results"]),
-        (&json!("The draft is read twice."), &Value::Null, &json!({"kind": "artifact", "run": mine.0.to_string(), "name": "notes.md"}))
+        (
+            &prepared(&read)["line"],
+            &prepared(&read)["needs"],
+            &prepared(&read)["results"]
+        ),
+        (
+            &json!("The draft is read twice."),
+            &Value::Null,
+            &json!({"kind": "artifact", "run": mine.0.to_string(), "name": "notes.md"})
+        )
     );
 
     post(&core, "beta", "Prepare it once more, with the filed copy.").await;
     let read = item_json(&core, &t_id).await;
     assert_eq!(
         (&prepared(&read)["line"], &prepared(&read)["results"]),
-        (&json!("The draft is read and filed."), &json!({"kind": "desk", "repo": "inbox", "path": format!("{}/final.md", goal.0)}))
+        (
+            &json!("The draft is read and filed."),
+            &json!({"kind": "desk", "repo": "inbox", "path": format!("{}/final.md", goal.0)})
+        )
     );
 
     post(&core, "beta", "Now try what is not allowed.").await;
@@ -204,23 +293,52 @@ async fn todo_prepare_stores_the_record_for_the_assigned_agent_only_and_sends_no
     }
     has! { vs(&res_in(&sent, "r_result"), "error"); "the run's own result" };
     assert_eq!(item_json(&core, &t_id).await, read);
-    assert_eq!(db_cnt(&db, "goals.todos WHERE prepared IS NOT NULL").await, 1);
+    assert_eq!(
+        db_cnt(&db, "goals.todos WHERE prepared IS NOT NULL").await,
+        1
+    );
 
     assert_eq!(q1::<String>(&db, held_back, &[&t]).await, stand);
-    assert_eq!(db_cnt(&db, "talk.messages WHERE agent_id = 'alpha'").await, messages, "the keeper's conversation gained a message");
-    assert_eq!((db_cnt(&db, "public.pushes").await, db_cnt(&db, "talk.notices").await), (pushes, notices));
+    assert_eq!(
+        db_cnt(&db, "talk.messages WHERE agent_id = 'alpha'").await,
+        messages,
+        "the keeper's conversation gained a message"
+    );
+    assert_eq!(
+        (
+            db_cnt(&db, "public.pushes").await,
+            db_cnt(&db, "talk.notices").await
+        ),
+        (pushes, notices)
+    );
 }
 
 #[tokio::test]
 async fn work_list_marks_a_to_do_assigned_to_the_agent_and_shows_the_keeper_what_is_prepared() {
     let db = agents("talk_todo_prepare_list", &["alpha", "beta", "gamma"]);
     let t = open_todo_why(&db, "alpha", WHAT, "The order waits on it.", None, &[]).await;
-    let kept = open_todo_why(&db, "beta", "Book the hall", "The date waits on it.", None, &[]).await;
+    let kept = open_todo_why(
+        &db,
+        "beta",
+        "Book the hall",
+        "The date waits on it.",
+        None,
+        &[],
+    )
+    .await;
     assign(&db, t, "beta").await;
     assign(&db, kept, "gamma").await;
     let (st, beta) = (store(&db).await, AgentId::new("beta"));
-    let record = goals::Prepared { line: LINE, file: None, needs: None };
-    assert!(st.shared(async |tx| goals::todo_prepare(tx, TodoId(t), &beta, record).await).await.unwrap());
+    let record = goals::Prepared {
+        line: LINE,
+        file: None,
+        needs: None,
+    };
+    assert!(
+        st.shared(async |tx| goals::todo_prepare(tx, TodoId(t), &beta, record).await)
+            .await
+            .unwrap()
+    );
     let r = vec![
         call1("l_beta", "work_list", json!({})),
         says("Listed."),
@@ -230,20 +348,50 @@ async fn work_list_marks_a_to_do_assigned_to_the_agent_and_shows_the_keeper_what
         says("Listed."),
     ];
     let (m, core) = run(&db, r);
-    let (mine, opened) = (format!("{t} {WHAT}. Where: your conversation. Opened by agent."), format!("{kept} Book the hall. Where: your conversation. Opened by agent."));
+    let (mine, opened) = (
+        format!("{t} {WHAT}. Where: your conversation. Opened by agent."),
+        format!("{kept} Book the hall. Where: your conversation. Opened by agent."),
+    );
     post(&core, "beta", "What is open?").await;
     post(&core, "alpha", "What is open?").await;
     let sent = m.requests();
-    let todos = |id: &str| -> Vec<String> { res_in(&sent, id)["todos"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_owned()).collect() };
-    assert_eq!(todos("l_beta"), [format!("{mine} Kept by alpha, assigned to you."), format!("{opened} Assigned to gamma.")]);
-    assert_eq!(todos("l_alpha"), [format!("{mine} Assigned to beta. Prepared: {LINE}")]);
+    let todos = |id: &str| -> Vec<String> {
+        res_in(&sent, id)["todos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        todos("l_beta"),
+        [
+            format!("{mine} Kept by alpha, assigned to you."),
+            format!("{opened} Assigned to gamma.")
+        ]
+    );
+    assert_eq!(
+        todos("l_alpha"),
+        [format!("{mine} Assigned to beta. Prepared: {LINE}")]
+    );
 
-    let ended = st.shared(async |tx| goals::todo_answer(tx, TodoId(t), Answer::Text("sent")).await).await.unwrap();
+    let ended = st
+        .shared(async |tx| goals::todo_answer(tx, TodoId(t), Answer::Text("sent")).await)
+        .await
+        .unwrap();
     assert!(matches!(ended, goals::Answered::Ended(_)));
     post(&core, "beta", "And now?").await;
-    assert_eq!(todos_after(&m, "l_closed"), [format!("{opened} Assigned to gamma.")]);
+    assert_eq!(
+        todos_after(&m, "l_closed"),
+        [format!("{opened} Assigned to gamma.")]
+    );
 }
 
 fn todos_after(m: &Magpie, id: &str) -> Vec<String> {
-    parsed(m, id)["todos"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_owned()).collect()
+    parsed(m, id)["todos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap().to_owned())
+        .collect()
 }
