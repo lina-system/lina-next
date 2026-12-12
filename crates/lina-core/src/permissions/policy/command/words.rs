@@ -261,8 +261,9 @@ fn shlex_split(text: &str) -> Option<Vec<String>> {
                 };
             }
             Lex::Escaped(back) => {
-                // Inside double quotes only `\"` and `\\` are escapes; elsewhere the backslash stays.
-                if back.is_some() && c != '\\' && Some(c) != back {
+                // Inside double quotes only `\"`, `\\`, `\$` and `\`` are escapes (bash(1) QUOTING); elsewhere the
+                // backslash stays.
+                if back.is_some() && !matches!(c, '\\' | '$' | '`') && Some(c) != back {
                     tok.push('\\');
                 }
                 tok.push(c);

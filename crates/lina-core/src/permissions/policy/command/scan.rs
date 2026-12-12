@@ -141,6 +141,14 @@ fn subst_close(text: &str, i: usize, naive_bt: bool) -> Option<usize> {
 
 pub(super) const TOP_LEVEL_COMMENTS: u8 = COMMENTS;
 
+/// `text` without its shell comments: from an unquoted `#` that starts a word to the end of its line.
+pub(super) fn drop_comments(text: &str) -> String {
+    scan(text, 0, text.len(), COMMENTS)
+        .filter(|s| s.kind != Kind::Comment)
+        .map(|s| &text[s.i..s.j])
+        .collect()
+}
+
 pub(super) fn next_char(text: &str, i: usize) -> usize {
     i + text[i..].chars().next().map_or(1, char::len_utf8)
 }
@@ -259,16 +267,24 @@ pub(super) fn mask_quoted_newlines(text: &str) -> String {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len());
-    mask_newlines_span(text, 0, text.len(), &mut out);
+    mask_newlines_span(text, 0, text.len(), SUBST_Q, &mut out);
     out
 }
 
-fn mask_newlines_span(text: &str, start: usize, end: usize, out: &mut String) {
-    for s in scan(text, start, end, SUBST_Q) {
+/// [`mask_quoted_newlines`] for the rules that read shell words: a quote in a comment opens nothing, so the newline
+/// that ends the comment stays a command start.
+pub(super) fn mask_quoted_newlines_past_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    mask_newlines_span(text, 0, text.len(), SUBST_Q | COMMENTS, &mut out);
+    out
+}
+
+fn mask_newlines_span(text: &str, start: usize, end: usize, flags: u8, out: &mut String) {
+    for s in scan(text, start, end, flags) {
         if s.kind == Kind::Subst {
             let body = s.i + if text[s.i..].starts_with("$(") { 2 } else { 1 };
             out.push_str(&text[s.i..body]);
-            mask_newlines_span(text, body, s.j - 1, out);
+            mask_newlines_span(text, body, s.j - 1, flags, out);
             out.push_str(&text[s.j - 1..s.j]);
         } else if s.quote.is_some() && s.kind == Kind::Char && text.as_bytes()[s.i] == b'\n' {
             out.push(' ');
@@ -303,4 +319,162 @@ pub(super) fn strip_word_syntax(word: &str) -> String {
             }..s.j]
         })
         .collect()
+}
+
+/// `text` without the bodies of its literal here-documents that only `cat` or `tee` reads: a body under a quoted
+/// delimiter (`<<'EOF'`, `<<"EOF"`, `<<\EOF`) is data like a quoted string, which those programs write and never run.
+/// A body read by any other program, under an unquoted delimiter, or on a line with a pipe or a substitution stays. At
+/// the first here-document that does not qualify the rest stays too: this scanner does not know where its body ends,
+/// and a quote in it would mislead every line after.
+pub(super) fn drop_literal_heredocs(text: &str) -> String {
+    let mut out = text.to_owned();
+    let mut from = 0;
+    while let Some(op) = heredoc_op(&out, from) {
+        let Some((body, end)) = literal_body(&out, from, op) else {
+            break;
+        };
+        out.replace_range(body..end, "");
+        from = body;
+    }
+    out
+}
+
+/// The offset of the next `<<` at or after `from` that is not part of `<<<`.
+fn heredoc_op(text: &str, from: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(k) = text[at..].find("<<") {
+        let op = at + k;
+        if text[op + 2..].starts_with('<') {
+            at = op + 3 + text[op + 3..].find(|c| c != '<').unwrap_or(0);
+            continue;
+        }
+        return Some(op);
+    }
+    None
+}
+
+/// Where the body of the here-document at `op` starts and where its closing line ends, when it is literal data for
+/// `cat` or `tee` on a line of its own at the top level.
+fn literal_body(text: &str, from: usize, op: usize) -> Option<(usize, usize)> {
+    let line_start = text[..op].rfind('\n').map_or(0, |k| k + 1).max(from);
+    let top = line_start == from
+        || scan(text, from, text.len(), SUBST_UNQ | SUBST_Q | COMMENTS)
+            .take_while(|s| s.i < line_start)
+            .any(|s| s.i == line_start - 1 && s.kind == Kind::Char && s.quote.is_none());
+    let line_end = line_start + text[line_start..].find('\n')?;
+    let line = &text[line_start..line_end];
+    let program = line.split_whitespace().next()?.rsplit('/').next()?;
+    let plain = !["|", "`", "$(", "<(", ">("]
+        .iter()
+        .any(|s| line.contains(s))
+        && line.matches("<<").count() == 1
+        && line.matches('\'').count().is_multiple_of(2)
+        && line.matches('"').count().is_multiple_of(2);
+    if !top || !plain || !matches!(program, "cat" | "tee") {
+        return None;
+    }
+    let after = text[op + 2..line_end].strip_prefix('-');
+    let tabs = after.is_some();
+    let token = after.unwrap_or(&text[op + 2..line_end]).trim_start();
+    // The whole quoted word is the delimiter (`'END-OF-FILE'`); in double quotes a `\\`, `$` or backtick would change
+    // it, so that one does not count.
+    let (delimiter, rest) = match token.chars().next()? {
+        q @ ('\'' | '"') => {
+            let (inner, rest) = token[1..].split_once(q)?;
+            if q == '"' && inner.contains(['\\', '$', '`']) {
+                return None;
+            }
+            (inner, rest)
+        }
+        '\\' => {
+            let word = &token[1..];
+            let n = word
+                .find(|c: char| c.is_whitespace() || "<>|;&()'\"\\$`".contains(c))
+                .unwrap_or(word.len());
+            (&word[..n], &word[n..])
+        }
+        _ => return None,
+    };
+    if delimiter.is_empty()
+        || !rest
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == '>')
+    {
+        return None;
+    }
+    let body = line_end + 1;
+    let mut at = body;
+    while at <= text.len() {
+        let end = text[at..].find('\n').map_or(text.len(), |k| at + k);
+        let closing = &text[at..end];
+        if (if tabs {
+            closing.trim_start_matches('\t')
+        } else {
+            closing
+        }) == delimiter
+        {
+            return Some((body, (end + 1).min(text.len())));
+        }
+        if end == text.len() {
+            return None;
+        }
+        at = end + 1;
+    }
+    None
+}
+
+/// Whether the shell reads the character at `at` as quoted text, where `$(`, a backtick or a newline starts no command:
+/// inside `'...'` or `$'...'`, or escaped with a backslash. A comment is skipped, as its quotes open nothing. With a
+/// here-document in `text`, whose body this does not read, or after a substitution inside `"..."`, whose quotes nest,
+/// it answers no, so the text is read as code.
+pub(super) fn literal_at(text: &str, at: usize) -> bool {
+    #[derive(PartialEq)]
+    enum Quote {
+        None,
+        Single,
+        Ansi,
+        Double,
+    }
+    if heredoc_op(text, 0).is_some() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let (mut quote, mut i) = (Quote::None, 0);
+    while i < at {
+        let c = bytes[i];
+        let word_start = i == 0
+            || matches!(
+                bytes[i - 1],
+                b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')'
+            );
+        match quote {
+            Quote::None if c == b'\\' => i += 1,
+            Quote::None if c == b'#' && word_start => {
+                i = bytes[i..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(text.len(), |k| i + k);
+                continue;
+            }
+            Quote::None if c == b'\'' => {
+                quote = if i > 0 && bytes[i - 1] == b'$' {
+                    Quote::Ansi
+                } else {
+                    Quote::Single
+                }
+            }
+            Quote::None if c == b'"' => quote = Quote::Double,
+            Quote::Single if c == b'\'' => quote = Quote::None,
+            Quote::Ansi if c == b'\\' => i += 1,
+            Quote::Ansi if c == b'\'' => quote = Quote::None,
+            Quote::Double if c == b'\\' => i += 1,
+            Quote::Double if c == b'"' => quote = Quote::None,
+            Quote::Double if c == b'`' || bytes[i..].starts_with(b"$(") => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    // A backslash just before `at` escapes it.
+    i > at || matches!(quote, Quote::Single | Quote::Ansi)
 }

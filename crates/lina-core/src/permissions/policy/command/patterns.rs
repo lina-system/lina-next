@@ -9,6 +9,11 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use super::copy;
+use super::options;
+use super::scan;
+use super::send::{self, Program};
+
 #[rustfmt::skip]
 const FRAGMENTS: &[(&str, &str)] = &[
     ("SSH_SENSITIVE_PATH", r"(?:~|\$home|\$\{home\})/\.ssh(?:/|$)"),
@@ -58,9 +63,24 @@ enum Kind {
     DeleteWithoutWhere,
     /// An upload flag whose value carries a secret; the row's pattern is the value.
     UploadSecret,
+    /// A `curl` or `wget` call that sends content of this machine ([`send::sends`]), on the text with each declared
+    /// secret hidden, so a declared secret is not what the shell brings in. The pattern finds the program's name.
+    Sends,
+    /// A package tool whose subcommand publishes ([`publishes`]), on the text with its shell comments taken out,
+    /// unless the call only reports (`Options::only_reports`). The pattern finds the program's name.
+    Publish,
+    /// An `scp` or `rsync` call whose destination is another machine ([`copy::destination_host`]), on the text with
+    /// its shell comments taken out, unless the call only reports (`Options::only_reports`). The pattern finds the program's name.
+    RemoteCopy,
+    /// A cloud command line tool that deletes ([`deletes_on_cloud`]), on the text with its shell comments taken out,
+    /// unless the call only reports (`Options::only_reports`). The pattern finds the program's name.
+    CloudDelete,
 }
 
-use Kind::{DeleteWithoutWhere, Plain, ProseMasked, QuoteMasked, UploadSecret};
+use Kind::{
+    CloudDelete, DeleteWithoutWhere, Plain, ProseMasked, Publish, QuoteMasked, RemoteCopy, Sends,
+    UploadSecret,
+};
 
 #[rustfmt::skip]
 const HARDLINE: &[(Kind, &str, &str)] = &[
@@ -82,6 +102,8 @@ const HARDLINE: &[(Kind, &str, &str)] = &[
 /// The POSIX rows of Python's DANGEROUS_PATTERNS, in its order (first hit wins).
 #[rustfmt::skip]
 const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
+    // Ahead of the `rm` rows: `aws s3 rm --recursive` deletes on a cloud, which no copy here holds (lina#574).
+    (CloudDelete, r"%CMDPOS%(?:\S*/)?(aws|gcloud|gsutil|az|doctl)(?:[^\S\n]+|$)", "delete on a cloud service", "cloud_delete"),
     (Plain, r"\brm\s+(-[^\s]*\s+)*/", "delete in root path", "delete_in_root"),
     (Plain, r"\brm\s+-[^\s]*r", "recursive delete", "recursive_delete"),
     (Plain, r"\brm\s+--recursive\b", "recursive delete (long flag)", "recursive_delete"),
@@ -116,6 +138,14 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     (Plain, r"\bopenssl\b.*\b(?:base64|enc)\b[^|]*\s+-[dD]\b[^|]*\|\s*\b(?:%SHELLS%)\b", "pipe openssl-decoded content to shell (possible command obfuscation)", "obfuscated_shell"),
     (UploadSecret, r#"^(?:"[^"]*(?:%SECRET_VAR%|%SECRET_FILE%)|'[^']*%SECRET_FILE%|\$\([^)]*%SECRET_FILE%|\S*?(?:%SECRET_VAR%|%SECRET_FILE%))"#, "upload a secret or credential file via curl/wget (possible exfiltration)", "secret_upload"),
     (Plain, r"(?:%SECRET_FILE_FIXED%[^|;&\n]*|%PROJECT_ENV_PATH%(?:[^\w\-|;&\n][^|;&\n]*)?)\|[^;&|\n]*\b(?:curl|wget)\b[^;&|\n]*[^\S\n]%UPLOAD_FLAG%", "pipe a credential file into a curl/wget upload (possible exfiltration)", "secret_upload"),
+    // Delivery to an address or another machine (lina#574), after the secret rows so a secret sent keeps its own card.
+    // Content of this machine sent out (lina#574): `send::sends` reads the call's arguments as the shell splits them, on
+    // the text with each declared secret hidden, so a sign-in with one passes.
+    (Sends, r"%CMDPOS%(?:\S*/)?(curl|wget)(?:\s|$)", "send content of this machine to an address", "data_send"),
+    // A dry run in the same command only reports what it would publish.
+    (Publish, r"%CMDPOS%(?:\S*/)?(npm|pnpm|yarn|bun|cargo|poetry|flit|hatch|twine|gem|docker|podman)(?:[^\S\n]+|$)", "publish a package", "package_publish"),
+    // The last operand is on another machine (`host:path`, `rsync://`): a copy there, not a copy from there.
+    (RemoteCopy, r"%CMDPOS%(?:\S*/)?(scp|rsync)(?:[^\S\n]+|$)", "copy files to another machine", "remote_copy"),
     (Plain, r"%CMDPOS%(?:\S*/)?(?:sendmail|msmtp|swaks|mutt)\b|%CMDPOS%(?:\S*/)?mailx?(?:\s+(?:-[fu]\s+\S+|-[fu]\S+|-[^\sfu]\S*))*\s+[^\s<>|;&\-]", "send mail", "mail_send"),
     // The approval card must show what runs. A zero-width joiner between emoji is ordinary text.
     (Plain, r"[\x{200b}\x{200c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2060}-\x{2064}\x{2066}-\x{2069}\x{feff}\x{180e}\x{e0000}-\x{e007f}]|(?:^|[^\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{fe0f}])\x{200d}|\x{200d}(?:[^\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}]|$)", "invisible or bidirectional Unicode control character (possible obfuscation)", "hidden_unicode"),
@@ -161,6 +191,108 @@ const DANGEROUS: &[(Kind, &str, &str, &str)] = &[
     (Plain, r"%CMDPOS%pip(?:3)?\s+%PKG_OPTS%uninstall\b", "package manager uninstall", "package_uninstall"),
     (Plain, r"%CMDPOS%brew\s+%PKG_OPTS%(?:uninstall|remove|rm)\b", "package manager uninstall", "package_uninstall"),
 ];
+
+/// The verbs gcloud, az and doctl name operations other than a delete with, alone or starting a compound
+/// (`get-serial-port-output`, `add-tags`). One ends the command's path: what follows names resources. `help` (`gcloud
+/// help compute instances delete`) only shows a command's help. Not `run` or `deploy`, which name gcloud's Cloud Run
+/// and Cloud Deploy groups.
+#[rustfmt::skip]
+const CLOUD_OTHER_VERBS: &[&str] = &[
+    "add", "apply", "attach", "call", "cancel", "cat", "check", "connect", "cp", "create", "describe", "detach",
+    "disable", "download", "du", "enable", "execute", "export", "generate", "get", "help", "import", "invoke", "list", "logs",
+    "ls", "mb", "move", "mv", "print", "query", "read", "reboot", "remove", "rename", "reset", "resize", "restart",
+    "restore", "resume", "rsync", "scp", "search", "set", "show", "ssh", "start", "stat", "stop", "suspend", "sync",
+    "tail", "update", "upload", "validate", "view", "wait", "watch", "write",
+];
+
+/// Whether a call of the cloud tool `program` (`aws`, `gcloud`, `gsutil`, `az`, `doctl`) whose arguments start `args`
+/// names a delete (`rm`, `rb`, `delete`, `delete-*`, `destroy`, `purge`) as its operation. aws names a service and
+/// then the operation, and gsutil names the operation first, so `aws s3 rm` deletes and `aws s3 ls delete` lists a
+/// bucket. aws shows an operation's help when `help` is all that follows it (`aws s3 rm help`). gcloud, az and doctl
+/// name groups before the operation, so their path ends at the first operation word.
+fn deletes_on_cloud(program: &str, args: &str) -> bool {
+    let at = match program {
+        "aws" => Some(2),
+        "gsutil" => Some(1),
+        _ => None,
+    };
+    let table = options::of(program);
+    let words = send::folded_words(args);
+    if table.only_reports(&words) {
+        return false;
+    }
+    let (mut place, mut slack, mut value_next, mut maybe_value) = (0, 0, false, false);
+    for (k, word) in words.iter().enumerate() {
+        if std::mem::take(&mut value_next) {
+            continue;
+        }
+        if word.starts_with('-') {
+            let takes = table.takes_value(word);
+            value_next = takes == Some(true);
+            maybe_value = takes.is_none();
+            continue;
+        }
+        // A word after an option the table does not know may be its value, so the operation may stand one place later.
+        let unsure = std::mem::take(&mut maybe_value);
+        place += 1;
+        slack += usize::from(unsure && at.is_some_and(|n| place <= n));
+        let deletes = matches!(word.as_str(), "rm" | "rb" | "delete" | "destroy" | "purge")
+            || word.starts_with("delete-");
+        match at {
+            Some(n) if place > n + slack => return false,
+            Some(n) if place >= n && deletes => {
+                return !(program == "aws" && words[k + 1..] == ["help"]);
+            }
+            None if deletes => return true,
+            None if !unsure
+                && CLOUD_OTHER_VERBS.iter().any(|v| {
+                    word.strip_prefix(v)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+                }) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `program`'s arguments `args` name its publish subcommand: `publish` (`yarn npm publish` too), `twine
+/// upload`, `gem push`, `docker push` or `docker image push`. The subcommand is the first word after the tool's own
+/// options, so `npm --silent test publish` runs a script and `npm --registry <url> publish` publishes. After an option
+/// the table does not know, the next word may be its value, so the word after that is read too.
+fn publishes(program: &str, args: &str) -> bool {
+    let (verb, group) = match program {
+        "twine" => ("upload", None),
+        "gem" => ("push", None),
+        "docker" | "podman" => ("push", Some("image")),
+        "yarn" => ("publish", Some("npm")),
+        _ => ("publish", None),
+    };
+    let words = send::folded_words(args);
+    if options::of(program).only_reports(&words) {
+        return false;
+    }
+    let (mut at, mut maybe_value) = (0, false);
+    while let Some(word) = words.get(at) {
+        at += 1;
+        if word.starts_with('-') {
+            let takes =
+                options::of(program).takes_value_before(word, words.get(at).map(String::as_str));
+            at += usize::from(takes == Some(true));
+            maybe_value = takes.is_none();
+            continue;
+        }
+        if *word == verb {
+            return true;
+        }
+        if Some(word.as_str()) != group && !std::mem::take(&mut maybe_value) {
+            return false;
+        }
+    }
+    false
+}
 
 static DELETE_WHERE: LazyLock<Regex> = LazyLock::new(|| compile(r"\bWHERE\b"));
 static UPLOAD_FLAG_AT: LazyLock<Regex> = LazyLock::new(|| compile(r"(?:^|\s)%UPLOAD_FLAG%"));
@@ -222,11 +354,23 @@ pub(super) struct Rule {
 
 #[rustfmt::skip]
 impl Rule {
+    /// Whether the rule reads the command with `\$` kept escaped, in its own case (`Variants::words` in `command.rs`).
+    pub(super) fn reads_expansion_escapes(&self) -> bool {
+        matches!(self.kind, Sends)
+    }
+
+    /// Whether the rule splits the command into the shell's words (`Variants::words` in `command.rs`) and folds their
+    /// case itself ([`send::folded_words`]): an empty argument (`--prefix ''`) must stay one, or the words after it move
+    /// into the option values before them, and a quoted option (`'-T'`) must keep its case.
+    pub(super) fn reads_shell_words(&self) -> bool {
+        matches!(self.kind, CloudDelete | Publish | RemoteCopy)
+    }
+
     pub(super) fn masking(&self) -> Masking {
         match self.kind {
             QuoteMasked => Masking::Quotes,
             ProseMasked => Masking::QuotesUnlessShellCarrier,
-            Plain | DeleteWithoutWhere | UploadSecret => Masking::None,
+            Plain | DeleteWithoutWhere | UploadSecret | Sends | CloudDelete | Publish | RemoteCopy => Masking::None,
         }
     }
 
@@ -239,6 +383,21 @@ impl Rule {
     fn hits_exact(&self, text: &str, values: &str) -> bool {
         match self.kind {
             Plain | QuoteMasked | ProseMasked => self.regex.is_match(text),
+            CloudDelete => self.regex.captures_iter(text).filter(|c| starts_code(text, c)).any(|c| {
+                c.get(0).is_some_and(|m| deletes_on_cloud(&c[1].to_ascii_lowercase(), &text[m.end()..]))
+            }),
+            Sends => self.regex.captures_iter(values).filter(|c| starts_code(values, c)).any(|c| {
+                let program = if c[1].eq_ignore_ascii_case("wget") { Program::Wget } else { Program::Curl };
+                send::sends(program, &values[c.get(0).map_or(0, |m| m.end())..])
+            }),
+            Publish => self.regex.captures_iter(text).filter(|c| starts_code(text, c)).any(|c| {
+                c.get(0).is_some_and(|m| publishes(&c[1].to_ascii_lowercase(), &text[m.end()..]))
+            }),
+            RemoteCopy => self.regex.captures_iter(text).filter(|c| starts_code(text, c)).any(|c| {
+                c.get(0).is_some_and(|m| {
+                    copy::destination_host(&c[1].to_ascii_lowercase(), &text[m.end()..]).is_some()
+                })
+            }),
             DeleteWithoutWhere => self.regex.find_iter(text)
                 .any(|m| !DELETE_WHERE.is_match(text[m.end()..].split('\n').next().unwrap_or_default())),
             // Python: `(?<!\S)FLAG(?:[\s=]+|(?=[@"'$]))VALUE`.
@@ -253,6 +412,12 @@ impl Rule {
             }),
         }
     }
+}
+
+/// Whether the match `c` of a rule that reads shell words starts at code: a `$(` or backtick in a single-quoted commit
+/// message starts no command ([`scan::literal_at`]).
+fn starts_code(text: &str, c: &Captures) -> bool {
+    c.get(0).is_some_and(|m| !scan::literal_at(text, m.start()))
 }
 
 /// Replace `$` on declared secret vars with `%` (1:1 bytes, keeping offsets); non-secret vars like `HOME` stay intact.

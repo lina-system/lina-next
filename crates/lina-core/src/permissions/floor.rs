@@ -19,9 +19,9 @@ pub enum Ground {
 #[rustfmt::skip]
 pub const FLOOR: &[(Ground, &[&str])] = &[
     (Ground::Money, &[]),
-    (Ground::Delivery, &["mail_send", "secret_upload", "secret_share"]),
+    (Ground::Delivery, &["mail_send", "secret_upload", "secret_share", "data_send", "package_publish", "remote_copy"]),
     (Ground::Irreversible, &[
-        "git_force_push", "git_remote_delete", "repo_delete", "secret_delete", "sql_drop", "sql_truncate", "sql_delete",
+        "git_force_push", "git_remote_delete", "repo_delete", "cloud_delete", "secret_delete", "sql_drop", "sql_truncate", "sql_delete",
         "format_filesystem", "block_device", "unkept",
     ]),
 ];
@@ -53,6 +53,8 @@ mod tests {
     fn the_floor_holds_delivery_and_what_no_backup_undoes_and_nothing_a_copy_or_reflog_undoes() {
         for (code, g) in [
             ("mail_send", Ground::Delivery), ("secret_upload", Ground::Delivery), ("secret_share", Ground::Delivery),
+            ("data_send", Ground::Delivery), ("package_publish", Ground::Delivery), ("remote_copy", Ground::Delivery),
+            ("cloud_delete", Ground::Irreversible),
             ("git_force_push", Ground::Irreversible), ("git_remote_delete", Ground::Irreversible), ("repo_delete", Ground::Irreversible),
             ("secret_delete", Ground::Irreversible), ("sql_drop", Ground::Irreversible), ("format_filesystem", Ground::Irreversible),
             ("unkept", Ground::Irreversible),

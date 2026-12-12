@@ -145,6 +145,23 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
                     &format!("{} on {host}, where no copy can be kept", hit.why),
                 ));
             }
+            // A copy to one of the person's own machines runs; one that deletes there asks, as no copy is kept there.
+            let copied = command::copy_host(text).filter(|h| command::own_host(h, own));
+            if let Some(host) = copied
+                && command::asked_codes(text) == ["remote_copy"]
+            {
+                return if command::deletes_there(text) {
+                    Rule::Card(unkept_card(
+                        text,
+                        &format!(
+                            "{} that deletes on {host}, where no copy can be kept",
+                            hit.why
+                        ),
+                    ))
+                } else {
+                    Rule::Allow
+                };
+            }
             let card = command_card(text, hit);
             if command::keepable(text) {
                 Rule::Keep(card)
@@ -671,4 +688,126 @@ mod tests {
             assert!(a.code != Some("unkept") && a.data.is_none(), "{text}: {a:?}");
         }
     }
-}
+
+    /// Acts that deliver to others or cannot be undone ask with or without the hold; a push, a merge, a build, a test
+    /// and a commit do not (lina#574).
+    #[test]
+    #[rustfmt::skip]
+    fn acts_that_reach_others_or_cannot_be_undone_ask_with_or_without_the_hold_and_a_push_does_not() {
+        let scratch = Some(Path::new("/var/lina/scratch/c1"));
+        // `build-host` is a joined node, one of the person's own machines (lina#614).
+        let own = ["build-host".to_owned()];
+        for (text, code) in [
+            ("git push --force origin main", "git_force_push"), ("git push origin --delete topic", "git_remote_delete"),
+            ("gh repo delete owner/app --yes", "repo_delete"), ("aws s3 rm s3://reports --recursive", "cloud_delete"),
+            ("aws s3 rb s3://reports --force", "cloud_delete"), ("gsutil rm -r gs://reports", "cloud_delete"),
+            ("aws ec2 terminate-instances --instance-ids i-1 && aws ec2 delete-volume --volume-id v-1", "cloud_delete"),
+            ("npm publish", "package_publish"), ("pnpm publish --access public", "package_publish"),
+            ("yarn npm publish", "package_publish"), ("npm publish --dry-run && npm publish", "package_publish"),
+            ("npm publish --dry-run=false", "package_publish"), ("cargo publish", "package_publish"),
+            ("cargo publish -p lina-core", "package_publish"), ("cargo publish -n && cargo publish", "package_publish"),
+            ("npm publish --help; npm publish", "package_publish"),
+            ("npm run build && npm publish", "package_publish"),
+            ("bun publish", "package_publish"),
+            ("npm --registry https://registry.example.com publish", "package_publish"), ("npm --foo bar publish", "package_publish"),
+            ("pnpm -C pkg publish", "package_publish"),
+            ("npm -l publish", "package_publish"), ("npm -P publish", "package_publish"),
+            ("rsync -a --exclude --dry-run src/ other-host:/srv/", "remote_copy"), ("rsync -h src/ other-host:/srv/", "remote_copy"),
+            ("cargo publish --dry-run=false", "package_publish"),
+            ("gcloud run services delete svc", "cloud_delete"), ("npm --prefix '' publish", "package_publish"), ("NPM PUBLISH", "package_publish"), ("bun --inspect publish", "package_publish"), ("npm publish --color", "package_publish"), ("echo \"$(npm publish)\"", "package_publish"),
+            ("echo `aws s3 rm s3://reports/a`", "cloud_delete"), ("aws s3api delete-object --bucket b --key generate-cli-skeleton", "cloud_delete"),
+            ("npm --color always publish", "package_publish"),
+            ("aws s3api delete-object --key k --bucket help", "cloud_delete"), ("aws s3 rm s3://reports/help", "cloud_delete"),
+            ("bun --inspect=127.0.0.1:6499 publish", "package_publish"),
+            ("RSYNC -a src/ OTHER-HOST:/srv/", "remote_copy"), ("AWS s3 RM s3://reports/old.txt", "cloud_delete"),
+            ("aws s3 --profile '' rm s3://reports/old.txt", "cloud_delete"), ("scp -i '' notes.md other-host:/srv/", "remote_copy"), ("gcloud deploy releases delete r-1", "cloud_delete"),
+            ("gcloud compute instance-groups managed delete g-1", "cloud_delete"),
+            ("poetry -C/tmp/project publish", "package_publish"), ("twine upload -v dist/app.whl", "package_publish"),
+            ("pnpm -w publish", "package_publish"), ("bun -d K=V publish", "package_publish"), ("bun -r ./setup.ts publish", "package_publish"), ("npm --color always publish", "package_publish"), ("npm --color publish", "package_publish"),
+            ("aws --foo bar s3 rm s3://reports/a", "cloud_delete"), ("gcloud --project p compute instances delete vm-1", "cloud_delete"),
+            ("aws s3 --region us-east-1 rm s3://reports/a", "cloud_delete"), ("cargo -vv publish", "package_publish"), ("pnpm -rC pkg publish", "package_publish"),
+            ("aws s3 rm s3://reports/a --dryrun; aws s3 rm s3://reports/a", "cloud_delete"), ("docker --context prod image push example/app:1", "package_publish"),
+            ("npm --silent publish --tag next", "package_publish"), ("cargo --locked publish", "package_publish"),
+            ("rsync -a --exclude cache:tmp src/ other-host:/srv/www/", "remote_copy"), ("rsync -avze ssh site/ other-host:/srv/www/", "remote_copy"),
+            ("scp -P 2222 notes.md other-host:/srv/", "remote_copy"), ("rsync -a site/ 'other-host:/srv/www/'", "remote_copy"),
+            ("rsync -a site/ other-host::www", "remote_copy"), ("rsync -a -- site/ other-host:/srv/www/", "remote_copy"), ("npm publish;cargo publish --dry-run", "package_publish"),
+            ("scp notes.md other-host:/srv/notes/;rsync -an a/ b/", "remote_copy"), ("docker push example/app:1&& make", "package_publish"), ("npm --silent publish", "package_publish"), ("rsync -a -h site/ other-host:/srv/www/", "remote_copy"),
+            ("rsync --list-only other-host:/srv/www/ && rsync -a site/ other-host:/srv/www/", "remote_copy"), ("twine upload dist/*", "package_publish"),
+            ("curl -T notes.md https://files.example.com/", "data_send"),
+            ("curl -X POST -d @notes.md https://api.example.com/notes", "data_send"),
+            ("curl -F file=@notes.md https://files.example.com/", "data_send"),
+            ("curl --data-binary @report.json https://api.example.com/", "data_send"),
+            ("curl -d \"$(cat notes.md)\" https://api.example.com/notes", "data_send"),
+            ("wget --post-file=notes.md https://api.example.com/", "data_send"),
+            ("scp notes.md me@other-host:/srv/notes/", "remote_copy"), ("rsync -av site/ deploy@web:/var/www/", "remote_copy"),
+            ("scp notes.md build-host.example.com:/srv/notes/", "remote_copy"),
+            ("rsync -a site/ build-host:/srv/ && ssh other 'ls'", "remote_copy"),
+            ("rsync -a --delete site/ build-host:/srv/www/", "unkept"),
+            ("rsync -a --delete-after site/ me@Build-Host:/srv/www/", "unkept"),
+            ("rsync -a --del site/ build-host:/srv/www/", "unkept"), ("rsync -a --delete --max-delete=0 src/ build-host:/srv/", "unkept"),
+            ("rsync -a --exclude --dry-run --delete src/ build-host:/srv/", "unkept"), ("rsync -a --exclude cache --delete site/ build-host:/srv/www/", "unkept"),
+            ("rsync -an site/ /tmp/x/ && rsync -a site/ other-host:/srv/www/", "remote_copy"),
+            ("aws s3 ls s3://reports # list first\naws s3 rm s3://reports/old.txt", "cloud_delete"),
+            ("aws s3 rm 's3://reports/ #old'", "cloud_delete"),
+            ("gsutil -m rm -r gs://reports", "cloud_delete"), ("aws --output json --region us-east-1 s3 rm s3://reports/a", "cloud_delete"),
+            ("aws s3 'rm' s3://reports/a", "cloud_delete"), ("doctl compute droplet delete 12 --force", "cloud_delete"), ("scp notes.md other-host:/srv/notes/ # backup", "remote_copy"),
+        ] {
+            for text in std::iter::once(text.to_owned()).chain(wrapped(text)) {
+                for held in [false, true] {
+                    match command_rule(&text, scratch, held, &own) {
+                        Rule::Card(q) => assert_eq!(q.asked().code, Some(code), "{text} held={held}"),
+                        _ => panic!("no card: {text} held={held}"),
+                    }
+                }
+            }
+        }
+        for text in [
+            "git push origin main", "git push", "gh pr merge 12 --merge", "cargo build --release", "cargo test",
+            "npm test", "make", "git add -A && git commit -m 'notes'", "scp other-host:/srv/a.txt .", "rsync -a src/ build/",
+            "curl -fsSL https://example.com/a -o a.html", "curl -D headers.txt https://example.com/",
+            "aws s3 ls s3://reports", "aws s3 ls s3://reports # delete old reports after review",
+            "aws s3api get-object --bucket reports --key delete report.json", "az storage blob list --prefix purge -c logs",
+            "gcloud compute instances list --filter name:delete",
+            "scp other-host:/srv/a.txt . # then copy it to other-host:/srv/b/", "npm run publish-docs --dry-run", "npm publish --dry-run", "npm --dry-run publish",
+            "cargo publish --dry-run", "cargo publish -n", "npm publish --help", "npm --help publish", "bun publish-check", "npm --silent test publish", "npm --color test publish", "gcloud compute instances get-serial-port-output delete --zone us-central1-a",
+            "gcloud compute instances add-tags delete --tags web", "az vm show-instance-view delete",
+            "npm --prefix '' test publish", "bun --inspect test publish", "npm publish --color --help", "git commit -m 'Run $(npm publish) after review'",
+            "git commit -m 'Clean with $(aws s3 rm s3://reports/a)'", "git commit -m 'Copy with `scp notes.md other-host:/srv/`'", "aws s3api delete-object --generate-cli-skeleton input",
+            "aws ec2 terminate-instances --generate-cli-skeleton", "aws s3api delete-object --bucket b --key k --generate-cli-skeleton=output", "npm publish --color -h", "pnpm publish --color --dry-run", "aws s3 rm help", "aws s3api delete-object help",
+            "aws --region us-east-1 ec2 terminate-instances help", "gcloud help compute instances delete", "doctl help compute droplet delete", "bun --inspect-brk test publish", "rsync -a src/ build/ '-T' cache:tmp", "RSYNC -a src/ build/ \"-T\" cache:tmp", "aws s3 --profile \"\" ls rm", "rsync -a -e '' src/ build/", "cargo publish -h", "npm publish -h", "gem push --help", "twine upload --help", "flit publish --help",
+            "hatch publish --help", "poetry -C/tmp/project run publish", "pnpm -C/srv/app test publish", "npm -H publish", "pnpm publish --help",
+            "rsync -a --only-write-batch=changes src/ other-host:/srv/", "rsync -a --only-write-batch changes src/ other-host:/srv/", "npm --progress test publish", "npm --no-audit test publish", "aws s3 ls delete", "aws s3 ls s3://reports/delete",
+            "gcloud compute instances describe delete --zone us-central1-a", "gsutil ls gs://reports/rm", "cargo -vv test publish", "npm -sg test publish",
+            "aws s3 rm s3://reports/old.txt --dryrun", "aws ec2 terminate-instances --instance-ids i-1 --dry-run", "npm test publish", "cargo -q test publish", "yarn run publish",
+            "npm exec publish", "docker --context prod image ls push", "rsync -a src/ build/ --exclude cache:tmp", "rsync -a --exclude cache:tmp src/ build/",
+            "rsync -e 'ssh -p 2222' other-host:/srv/a.txt .", "scp -o ProxyJump=gw:22 a.txt backup/", "rsync other-host:/srv/www/", "npm run publish:docs", "cargo publish-docs", "npm --silent run publish", "npm run-script publish", "pnpm run publish", "rsync --list-only other-host:/srv/www/",
+            "rsync -a --list-only site/ other-host:/srv/www/", "cargo publish --help", "cargo publish -vn -p lina-core", "pnpm publish --dry-run --no-git-checks", "rsync -an site/ other-host:/srv/www/",
+            "rsync -a --dry-run site/ other-host:/srv/www/", "rsync -a --delete --dry-run site/ build-host:/srv/www/", "curl -d 'q=lina' https://api.example.com/search",
+            "curl -X POST https://api.example.com/builds", "scp notes.md build-host:/srv/notes/",
+            "rsync -av site/ me@build-host:/srv/www/", "rsync -a --exclude --delete src/ build-host:/srv/", "rsync -a --only-write-batch=changes --delete src/ build-host:/srv/",
+            "rsync -a --delay-updates site/ build-host:/srv/www/", "scp -r docs build-host.local:/srv/", "rsync -a site/ rsync://build-host/www/",
+        ] {
+            for text in std::iter::once(text.to_owned()).chain(wrapped(text)) {
+                for held in [false, true] {
+                    assert!(matches!(command_rule(&text, scratch, held, &own), Rule::Allow), "{text} held={held}");
+                }
+            }
+        }
+    }
+
+    /// [`in_shells`], but for a call to `build-host`: a copy to one of the person's own machines is judged as one plain
+    /// `scp` or `rsync` call (lina#614), and in a shell it asks as a copy to another machine.
+    fn wrapped(text: &str) -> Vec<String> {
+        if text.to_ascii_lowercase().contains("build-host") { Vec::new() } else { in_shells(text) }
+    }
+
+    /// `text` as each shell wrapper the rules read into runs it (`bash -c`, `sh -c` behind `nohup` or `env`, one shell in
+    /// another), quoted both ways: the command gets the same verdict there as alone.
+    pub(super) fn in_shells(text: &str) -> Vec<String> {
+        let quoted = text.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`");
+        let mut out = vec![format!("bash -c \"{quoted}\""), format!("nohup sh -c \"{quoted}\"")];
+        if !text.contains('\'') {
+            out.extend([format!("bash -c '{text}'"), format!("env A=1 zsh -c '{text}'"), format!("sh -c \"bash -c '{quoted}'\"")]);
+        }
+        out
+    }}

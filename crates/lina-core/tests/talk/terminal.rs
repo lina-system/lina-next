@@ -188,6 +188,9 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
             "call_machine" => bash {"command": ssh(OTHER, "rm -rf ~/work/tmp/a")};
             "call_rule" => bash {"command": ssh(HOST, "systemctl restart web")};
             "call_list" => bash {"command": ssh(HOST, "ls ~/work")};
+            "call_copy" => bash {"command": format!("scp -o BatchMode=yes -o ConnectTimeout=2 notes.md {HOST}:/srv/notes/")};
+            "call_copy_out" => bash {"command": format!("scp -o BatchMode=yes notes.md {OTHER}:/srv/notes/")};
+            "call_mirror" => bash {"command": format!("rsync -a --delete site/ {HOST}:/srv/www/")};
         };
         let r = rs! { bash("call_first", &first), says("I asked."), cs, says("Done.") };
         let (db, m, core) = start_agents("talk_ssh_own", &["alpha"], r);
@@ -230,6 +233,9 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
                 && is_carded("call_machine")
                 && is_carded("call_rule")
                 && !is_carded("call_list")
+                && !is_carded("call_copy")
+                && is_carded("call_copy_out")
+                && is_carded("call_mirror")
         );
         let mut codes: Vec<String> = on_person(&core)
             .await
@@ -237,6 +243,16 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
             .map(|c| vs(&c["todo"]["approval"], "code").to_owned())
             .collect();
         codes.sort();
-        assert_eq!(codes, ["recursive_delete", "system_service", "unkept"]);
+        // A copy to the joined node runs (lina#574); one to another host asks, and one that deletes there cannot be undone.
+        assert_eq!(
+            codes,
+            [
+                "recursive_delete",
+                "remote_copy",
+                "system_service",
+                "unkept",
+                "unkept"
+            ]
+        );
     }
 }

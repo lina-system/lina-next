@@ -14,6 +14,8 @@ static ANSI: LazyLock<Regex> = LazyLock::new(|| {
 static CONTINUATION: LazyLock<Regex> = LazyLock::new(|| compile(r"\\\r?\n"));
 static ESCAPE: LazyLock<Regex> = LazyLock::new(|| compile(r"\\([^\n])"));
 static EMPTY_QUOTES: LazyLock<Regex> = LazyLock::new(|| compile(r#"''|"""#));
+/// The characters whose escape changes how the shell splits or expands a word.
+const SHELL_SYNTAX: &str = "$`\"'\\#;|&<>() \t";
 static IFS: LazyLock<Regex> = LazyLock::new(|| compile(r"\$\{IFS\b[^}]*\}|\$IFS\b"));
 /// git's options before its subcommand (git(1) OPTIONS), each with its value, up to the blank before
 /// the subcommand. A value is one shell word on the same line.
@@ -64,6 +66,60 @@ fn home_fold(path: &str) -> Option<Regex> {
 /// Undo the spellings that hide a command from the patterns. The order matters: continuations go
 /// before the escape strip, whose `[^\n]` would leave the backslash wedged between two tokens.
 pub(super) fn normalize(command: &str) -> String {
+    let text = folded(command);
+    // `r\m` and `r''m` run as `rm`; `${IFS}` runs as a blank.
+    let text = ESCAPE.replace_all(&text, "${1}");
+    let text = EMPTY_QUOTES.replace_all(&text, "");
+    IFS.replace_all(&text, " ").into_owned()
+}
+
+/// As [`normalize`], for a rule that splits a command into the shell's words and asks whether the shell puts something
+/// in one (lina#574). Quoted text (`'...'`, `$'...'`, `"..."`) is left as written, since a backslash in it is literal
+/// or an escape the word reader decodes. Outside quotes, an escape of a quote, a `$`, a backtick, a blank, a `#` or a
+/// separator is kept, and any other escape and empty quotes in a word go, so `c\url` and `c''url` read as `curl`.
+/// Empty quotes that make a word alone stay: the shell passes them as an empty argument, which takes an option's
+/// value. The other rules read [`normalize`], which an inner shell's escapes must not hide from.
+pub(super) fn normalize_keeping_shell_escapes(command: &str) -> String {
+    let text = folded(command);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(e) if SHELL_SYNTAX.contains(e) => out.extend(['\\', e]),
+                Some(e) => out.push(e),
+                None => out.push(c),
+            },
+            '\'' | '"' if chars.peek() == Some(&c) => {
+                chars.next();
+                let ends_word =
+                    |x: Option<char>| x.is_none_or(|x| x.is_whitespace() || ";|&<>()".contains(x));
+                if ends_word(out.chars().last()) && ends_word(chars.peek().copied()) {
+                    out.extend([c, c]);
+                }
+            }
+            '\'' | '"' => {
+                out.push(c);
+                // In `"..."` and `$'...'` a backslash escapes the next character; in `'...'` it is literal.
+                let escapes = c == '"' || out.ends_with("$'");
+                while let Some(q) = chars.next() {
+                    out.push(q);
+                    if q == c {
+                        break;
+                    }
+                    if q == '\\' && escapes {
+                        out.extend(chars.next());
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    IFS.replace_all(&out, " ").into_owned()
+}
+
+/// `command` with terminal escapes, NULs and line continuations taken out, and home paths folded to `~`.
+fn folded(command: &str) -> String {
     let mut text = if command
         .chars()
         .any(|c| c == '\x1b' || ('\u{80}'..='\u{9f}').contains(&c))
@@ -82,10 +138,7 @@ pub(super) fn normalize(command: &str) -> String {
             })
             .into_owned();
     }
-    // `r\m` and `r''m` run as `rm`; `${IFS}` runs as a blank.
-    text = ESCAPE.replace_all(&text, "${1}").into_owned();
-    text = EMPTY_QUOTES.replace_all(&text, "").into_owned();
-    IFS.replace_all(&text, " ").into_owned()
+    text
 }
 
 /// `text` with git's global options dropped, so `git -C dir push --force` meets the `git push` rules.

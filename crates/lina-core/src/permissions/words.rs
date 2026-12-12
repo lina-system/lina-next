@@ -7,7 +7,7 @@ use serde_json::Value;
 const SEP: &str = " · ";
 
 /// Every rule code an approval names (`docs/api/talk.yaml`), in words.
-const RULES: [(&str, &str); 46] = [
+const RULES: [(&str, &str); 52] = [
     ("delete_in_root", "루트 경로 삭제"),
     ("recursive_delete", "폴더째 삭제"),
     ("world_writable", "모두에게 쓰기 권한"),
@@ -46,6 +46,12 @@ const RULES: [(&str, &str); 46] = [
     ("shell_heredoc", "셸 스크립트 실행"),
     ("git_reset_hard", "Git 변경 사항 버리기"),
     ("git_force_push", "Git 강제 푸시"),
+    ("git_remote_delete", "원격 브랜치 삭제"),
+    ("repo_delete", "저장소 삭제"),
+    ("cloud_delete", "클라우드에서 삭제"),
+    ("data_send", "이 기계의 내용을 주소로 보내기"),
+    ("package_publish", "패키지 공개 배포"),
+    ("remote_copy", "다른 기계로 복사"),
     ("git_clean", "Git 추적 안 된 파일 삭제"),
     ("git_branch_force", "Git 브랜치 강제 삭제"),
     ("chmod_execute", "실행 권한 주고 실행"),
