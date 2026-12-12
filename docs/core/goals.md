@@ -47,6 +47,17 @@ A question the person already answered is not asked again (lina#766). The core c
 
 Never answered from the record: a `todo_open` the agent marks as another decision (`different: true`), a judgement, a question about an act (its yes grants the act only from the card, lina#610), a secret's question, an approval card and a matching of people's accounts. These ask each time. An answer by default (`ended_by = 'core'`) is not the person's answer and does not count; the person's later answer on that card corrects it (lina#112) and counts. When the same question was answered more than once, the latest answer counts. A reworded question is not caught here; the agent's briefing and memory are meant to avoid it.
 
+## An agent that prepares a to-do
+
+A to-do has two fields besides its keeper, the agent that asked (lina#60). Both read on the item as `todo.assignedAgent` and `todo.prepared`, and both are null until written.
+
+- **`assignedAgent`** is the agent that prepares the to-do before the person acts. The asking agent writes it with the `assigned_agent` argument of `todo_open`, on a new to-do, on one asked again and on one merged by `same_as`. The core refuses an id that is not a served agent, and writes nothing when it does. A call that leaves the argument out keeps the stored value; a call that names another agent replaces it. The keeper does not change.
+- **`prepared`** is one record of what the assigned agent has done: `line` (one sentence), `results` (the file, or null), `needs` (what still needs the person, or null), `by` (the agent that wrote it) and `at` (seconds since the epoch, from the store's clock). Only the assigned agent writes it, with `todo_prepare`, and only while the to-do is open. A new record replaces the earlier one. A reassignment keeps the record, and its `by` says who wrote it.
+- **Nothing else moves.** `todo_prepare` raises no message, notice or push, does not mark the goal changed or wake its session, and leaves `shown_at`, `state`, `line` and `auto_at` as they were, so a held to-do stays held and a question that went ahead stays so. It appends one `todo` event, which is how a reader learns of the record.
+- **The file.** `file` is `<run id>/<name>`, as after `file:` in `open`. It must be a file of a proven or accepted run of a goal the calling agent keeps, so an agent links only what it can open itself, and it must not be the run's own `RESULT.md`. The item reads it as `{"kind": "desk", "repo", "path"}` once the file is committed to the Desk, and as `{"kind": "artifact", "run", "name"}` before that.
+- **An act the person owns.** An act that spends money, reaches people or services outside the person's machines, or cannot be undone is not done for the person: the record names it in `needs`.
+- **Lists.** `work_list` also returns the open to-dos assigned to the calling agent that another agent keeps, marked `Kept by <agent>, assigned to you.`. A to-do the agent keeps and assigned to another ends with `Assigned to <agent>.` and, when a record exists, `Prepared: <line>`.
+
 ## Held judgements and linked goals
 
 - **Held judgements.** Non-urgent goal `judgement` to-dos stay held (`shown_at IS NULL`, dependent tasks parked) while the goal still has active work, releasing up to the daily ceiling (`todos.ceiling`) at configured times (`todos.times`) or immediately once no other work remains.
