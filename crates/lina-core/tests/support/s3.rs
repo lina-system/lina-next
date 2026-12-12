@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::header::CONTENT_LENGTH;
+use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
@@ -95,6 +95,12 @@ async fn s3(
                 .collect()
         })
         .unwrap_or_default();
+    if [AUTHORIZATION.as_str(), "x-lina-token"]
+        .iter()
+        .any(|name| headers.contains_key(*name))
+    {
+        return StatusCode::IM_A_TEAPOT.into_response();
+    }
     let path = uri.path().trim_start_matches('/');
     let (bucket, key) = match path.split_once('/') {
         Some((b, k)) => (b.to_owned(), Some(k.to_owned())),

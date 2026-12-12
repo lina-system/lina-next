@@ -7,6 +7,8 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "node_suite/built_in_store.rs"]
+mod built_in_store;
 #[path = "node_suite/button.rs"]
 mod button;
 #[cfg(target_os = "linux")]

@@ -1122,7 +1122,7 @@ async fn a_stored_file_stays_in_the_store_while_a_message_holds_its_pointer() {
     );
     fake.put_ago("files", b"named by nothing", 30);
     let month = unix_now() + 30 * DAY;
-    lina_core::removal::pass(&store, &home, Some(&git), Some(&files), month).await;
+    lina_core::removal::pass(&store, &home, Some(&git), &files, month).await;
     assert_eq!(fake.keys("files"), [sha]);
 
     let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
@@ -1216,25 +1216,40 @@ async fn files_are_refused_by_their_own_codes() {
 }
 
 #[tokio::test]
-async fn a_core_with_no_large_file_store_refuses_a_stored_file_and_the_route() {
-    let (_db, _m, core) = start_alpha("input_no_store", vec![]);
-    let (_, part) = film();
+async fn a_core_with_no_store_named_takes_a_talk_file_through_its_own_signed_path() {
+    let (_db, m, core) = start_alpha("input_built_in", rs! { says("Seen.") });
+    let (bytes, part) = film();
     let ask = json!({"sha256": part["sha256"], "size": part["size"]});
-    let (st, body) = post_as(&core, Some("web"), "/talk/files", &ask).await;
+    let message = json!({"parts": [text_part("Watch this."), part]});
+
+    let (st, body) = post_as(&core, Some("web"), "/agents/alpha/talk", &message).await;
     assert!(
-        st == 503 && body["error"]["code"] == "large_files_off",
+        st == 422 && body["error"]["code"] == "file_not_uploaded",
         "{body}"
     );
-    let (st, body) = post_as(
-        &core,
-        Some("web"),
-        "/agents/alpha/talk",
-        &json!({"parts": [part]}),
-    )
-    .await;
+    let (st, upload) = post_as(&core, Some("web"), "/talk/files", &ask).await;
+    let url = upload["url"].as_str().unwrap_or_default();
+    let signed = format!(
+        "/api/lina/large-files/files/{}?",
+        part["sha256"].as_str().unwrap()
+    );
+    assert!(st == 202 && url.starts_with(&signed), "{upload}");
+    let origin = api(&core);
+    let origin = origin.strip_suffix("/api/lina").unwrap();
+    let put = reqwest::Client::new()
+        .put(format!("{origin}{url}"))
+        .body(bytes);
+    assert_eq!(put.send().await.unwrap().status(), 204);
+    assert_eq!(
+        post_as(&core, Some("web"), "/talk/files", &ask).await.0,
+        204
+    );
+
+    done(&frames(&whole(talk_as(&core, "web", &message).await).await));
+    let said = last_said(m.requests().last().unwrap());
     assert!(
-        st == 503 && body["error"]["code"] == "large_files_off",
-        "{body}"
+        said.ends_with("--- Attached files ---\n- film.mp4 (video/mp4, 9437184 bytes)"),
+        "{said}"
     );
 }
 

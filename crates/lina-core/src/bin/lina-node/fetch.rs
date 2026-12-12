@@ -29,8 +29,6 @@ pub enum FetchError {
     NotInWork(String),
     #[error("{0} is neither a file nor a sha256")]
     Neither(String),
-    #[error("the core has no large-file store")]
-    NoStore,
     #[error("the large-file store sent bytes of another sha256")]
     Differs,
     #[error(transparent)]
@@ -103,10 +101,7 @@ async fn write_verified(
 async fn ask(folder: &Path, sha256: Sha256) -> Result<Response, FetchError> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let core = Core::new(&state.core, state.token).map_err(CallError::from)?;
-    let url = core
-        .large_file_url(sha256)
-        .await?
-        .ok_or(FetchError::NoStore)?;
+    let url = core.large_file_url(sha256).await?;
     // No whole-request timeout: large files may take long to transfer.
     let resp = reqwest::Client::new()
         .get(url)

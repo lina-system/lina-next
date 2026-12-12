@@ -783,20 +783,24 @@ async fn telegram_sends_a_file_above_8_mib_to_the_large_file_store_once() {
 }
 
 #[tokio::test]
-async fn telegram_tells_the_owner_when_the_core_has_no_large_file_store() {
-    let (_db, m, core) = start_alpha("telegram_no_store", vec![]);
-    let dir = scratch("telegram_no_store");
+async fn telegram_sends_a_file_above_8_mib_to_the_built_in_store_of_a_core_with_no_store_named() {
+    let (_db, m, core) = start_alpha("telegram_built_in", rs! { says("Seen.") });
+    let dir = scratch("telegram_built_in");
     let (url, bot) = start_bot().await;
     let cl = start_tg(&url, &core, &dir);
-    deliver_film(&bot, 1, &film());
+    let (bytes, sha) = (film(), format!("{:x}", Sha256::digest(film())));
+    deliver_film(&bot, 1, &bytes);
     let heard = heard_answers(&bot, 1).await;
-    assert!(heard == ["This LINA takes files up to 8 MiB because it has no large-file store."]);
-    assert!(m.requests().is_empty());
+    assert!(heard == ["Seen."]);
+    let kept = core.home.join("large-files/files").join(&sha);
+    assert!(fs::read(&kept).unwrap() == bytes);
+    let said = last_read(&m).0;
+    has! { &said; "Watch this.", "--- Attached files ---\n- film.mp4 (video/mp4, 8389608 bytes)" };
     for text in heard
         .iter()
         .chain([&fs::read_to_string(&cl.log).unwrap_or_default()])
     {
-        lacks! { text; BOT_TOKEN, "http" };
+        lacks! { text; BOT_TOKEN, "signature=" };
     }
     assert!(left_in(&cl.tmp).is_empty());
 }

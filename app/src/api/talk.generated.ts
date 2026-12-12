@@ -157,7 +157,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The first of two steps to send a file of more than 8 MiB. Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The core never takes the bytes. */
+        /** @description The first of two steps to send a file of more than 8 MiB. Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The bytes go to the signed address and never in a message. */
         post: operations["askTalkFileUpload"];
         delete?: never;
         options?: never;
@@ -433,7 +433,7 @@ export interface components {
         };
         /** @description The id the history gives the message. A message sent with a client-made id has the message id agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, and that is the id of its history entry, so a client that made the id knows the entry without asking. A message sent without an id gets a message id the client learns from talk.started. */
         SentMessageId: string;
-        /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above 8 MiB is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded, and a core with no large-file store refuses it with 503 large_files_off. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
+        /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above 8 MiB is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
         TalkFile: components["schemas"]["TalkFileInline"] | components["schemas"]["TalkFileStored"];
         TalkFileAsk: {
             sha256: string;
@@ -547,7 +547,7 @@ export interface components {
             headers: {
                 [key: string]: string;
             };
-            /** @description PUT the bytes here. */
+            /** @description PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no session token to either. */
             url: string;
         };
         ToolEvent: {
@@ -933,15 +933,6 @@ export interface operations {
             };
             /** @description Code large_files_error: the large-file store cannot be reached. */
             502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Code large_files_off: the core runs with no large-file store. */
-            503: {
                 headers: {
                     [name: string]: unknown;
                 };

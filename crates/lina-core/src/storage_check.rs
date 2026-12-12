@@ -238,8 +238,8 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     })?;
     let forge = forge.ok_or(Error::Usage)?;
     let dsn = required("LINA_STORE_DSN")?;
-    let store = large_files(lf_addr, None, region)?;
     let home = home()?;
+    let store = large_files(lf_addr, None, region, &home)?;
 
     // Read DB before forge before large-file store so writes arrive in reverse check order.
     let cfg: Config = dsn.parse().map_err(|_| Error::Connect)?;
@@ -269,17 +269,16 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
         .collect();
 
     let repos = clone_forge(forge, &areas, &current, &home).await?;
-    let held: [Vec<Object>; 2] = match &store {
-        Some(s) => [
-            s.list(Bucket::Files)
-                .await
-                .map_err(|e| Error::Storage(format!("the files bucket: {e}")))?,
-            s.list(Bucket::Brain)
-                .await
-                .map_err(|e| Error::Storage(format!("the brain bucket: {e}")))?,
-        ],
-        None => [Vec::new(), Vec::new()],
-    };
+    let held: [Vec<Object>; 2] = [
+        store
+            .list(Bucket::Files)
+            .await
+            .map_err(|e| Error::Storage(format!("the files bucket: {e}")))?,
+        store
+            .list(Bucket::Brain)
+            .await
+            .map_err(|e| Error::Storage(format!("the brain bucket: {e}")))?,
+    ];
 
     let files_keys = keys(&held[0]);
     let mut lost_rows = Vec::new();

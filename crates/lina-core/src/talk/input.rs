@@ -105,7 +105,6 @@ pub enum Refused {
     InvalidReference,
     FileTooLarge,
     FileNotUploaded,
-    LargeFilesOff,
     SizeMismatch,
     StoreFailed,
 }
@@ -186,7 +185,7 @@ impl Input {
         client: Client,
         sent: Vec<Sent>,
         scope: &Scope<'_>,
-        large_files: Option<&LargeFiles>,
+        large_files: &LargeFiles,
     ) -> Result<(Self, Option<UsingGuard>), Refused> {
         let content = |part: &Sent| match part {
             Sent::Text { text } | Sent::Forwarded { text, .. } => !text.trim().is_empty(),
@@ -429,11 +428,10 @@ impl Taken {
         self.stored.push(pointer);
     }
 
-    async fn pin(&self, large_files: Option<&LargeFiles>) -> Result<Option<UsingGuard>, Refused> {
+    async fn pin(&self, large_files: &LargeFiles) -> Result<Option<UsingGuard>, Refused> {
         if self.stored.is_empty() {
             return Ok(None);
         }
-        let large_files = large_files.ok_or(Refused::LargeFilesOff)?;
         let pin = large_files
             .using_all(self.stored.iter().map(|p| p.sha256))
             .await;
@@ -515,7 +513,8 @@ mod tests {
             workdir: None,
             window: 100_000,
         };
-        Input::take(Client::Web, sent, &scope, None)
+        let large_files = LargeFiles::built_in("/no-large-files".into());
+        Input::take(Client::Web, sent, &scope, &large_files)
             .await
             .map(|(input, pin)| {
                 assert!(pin.is_none(), "no stored file, no pin");
@@ -741,6 +740,9 @@ mod tests {
             assert_eq!(take(vec![bad]).await.err(), Some(Refused::InvalidFile));
         }
         let stored = part(None, Some(SHA), big);
-        assert_eq!(take(vec![stored]).await.err(), Some(Refused::LargeFilesOff));
+        assert_eq!(
+            take(vec![stored]).await.err(),
+            Some(Refused::FileNotUploaded)
+        );
     }
 }

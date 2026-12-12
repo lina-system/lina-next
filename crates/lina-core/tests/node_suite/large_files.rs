@@ -22,9 +22,9 @@ use super::{
 };
 
 use super::support::s3::{DAY, Fake, KEY_ID, SECRET, base64_sha256, hex, unix_now};
-const BIG_SIZE: u64 = POINTER_LIMIT + 100;
+pub(super) const BIG_SIZE: u64 = POINTER_LIMIT + 100;
 
-async fn queued_task(store: &Store, brief: &str) -> (GoalId, TaskId, RunId) {
+pub(super) async fn queued_task(store: &Store, brief: &str) -> (GoalId, TaskId, RunId) {
     let opts = TaskOpts {
         title: "film",
         purpose: "film",
@@ -50,14 +50,14 @@ fn with_store(db: &Database, magpie: &Magpie, fake: &Fake, args: &[&str]) -> Cor
 }
 
 impl ScriptedRunner {
-    async fn take(&self) -> (String, String) {
+    pub(super) async fn take(&self) -> (String, String) {
         let g = &self.poll(1, &[]).await["run"];
         (
             g["run"].as_str().unwrap().into(),
             g["claim"].as_str().unwrap().into(),
         )
     }
-    async fn ask(
+    pub(super) async fn ask(
         &self,
         run: &str,
         claim: &str,
@@ -74,7 +74,13 @@ impl ScriptedRunner {
             .await
             .unwrap()
     }
-    async fn send(&self, run: &str, claim: &str, name: &str, body: Vec<u8>) -> reqwest::Response {
+    pub(super) async fn send(
+        &self,
+        run: &str,
+        claim: &str,
+        name: &str,
+        body: Vec<u8>,
+    ) -> reqwest::Response {
         self.client
             .put(format!("{}/runs/{run}/artifacts/{name}", self.base))
             .bearer_auth(&self.token)
@@ -85,7 +91,7 @@ impl ScriptedRunner {
             .await
             .unwrap()
     }
-    async fn download(&self, sha256: &str) -> reqwest::Response {
+    pub(super) async fn download(&self, sha256: &str) -> reqwest::Response {
         self.client
             .get(format!("{}/large-files/{sha256}", self.base))
             .bearer_auth(&self.token)
@@ -95,14 +101,14 @@ impl ScriptedRunner {
     }
 }
 
-async fn refused(resp: reqwest::Response, status: StatusCode, code: &str) {
+pub(super) async fn refused(resp: reqwest::Response, status: StatusCode, code: &str) {
     assert_eq!(resp.status(), status);
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["error"]["code"], code, "{body}");
     assert!(body["error"]["message"].is_string(), "{body}");
 }
 
-fn sizes(folder: &Path) -> Vec<u64> {
+pub(super) fn sizes(folder: &Path) -> Vec<u64> {
     let Ok(entries) = fs::read_dir(folder) else {
         return Vec::new();
     };
@@ -119,7 +125,7 @@ fn sizes(folder: &Path) -> Vec<u64> {
 }
 
 /// A Desk write that makes a new file.
-fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::RequestBuilder {
+pub(super) fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::RequestBuilder {
     reqwest::Client::new()
         .request(method, format!("{}/api/lina{path}", lina_node::base(core)))
         .header("x-lina-token", TOKEN)
@@ -127,7 +133,7 @@ fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::RequestBuilde
         .header("if-none-match", "*")
 }
 
-async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
+pub(super) async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
     let r = reqwest::Client::new()
         .get(format!("{}/api/lina{path}", lina_node::base(core)))
         .header("x-lina-token", TOKEN)
@@ -412,67 +418,8 @@ async fn the_core_refuses_what_is_not_a_large_file_and_records_one_only_once_the
 }
 
 #[tokio::test]
-async fn a_core_with_no_store_takes_a_file_over_8_mib_as_before_and_one_without_its_key_does_not_start()
- {
-    let (db, store, magpie) = env("large_files_off").await;
-    queued_task(&store, "sleep 20").await;
-    let (_, token) = join_machine(&store, "plain").await;
-    let scratch = Scratch::new("large-files-off");
-    git(&scratch.0, &["init", "--quiet", "--bare", "inbox.git"]);
-    let mut args = vec![
-        "--forge".to_owned(),
-        format!("file://{}/{{repo}}.git", scratch.0.display()),
-    ];
-    args.extend(owner_args(&scratch.0));
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let core = Core::launch(&db, &magpie, &[], &args);
-    let line = "lina-core: no --large-files: a file of up to 64 MiB goes through the core into git, as before";
-    eventually("startup line missing", async || {
-        core.stderr().iter().any(|s| s == line).then_some(())
-    })
-    .await;
-    let m = ScriptedRunner::of(&core, token);
-    let (run, claim) = m.take().await;
-    let sha256 = hex(&Sha256::digest(b"anything"));
-
-    refused(
-        m.ask(&run, &claim, "film.mp4", &sha256, BIG_SIZE).await,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "large_files_off",
-    )
-    .await;
-    refused(
-        m.download(&sha256).await,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "large_files_off",
-    )
-    .await;
-    let big = vec![b'x'; BIG_SIZE as usize];
-    assert_eq!(
-        m.send(&run, &claim, "big.bin", big.clone()).await.status(),
-        StatusCode::NO_CONTENT
-    );
-
-    let ask = desk_write(
-        &core,
-        Method::POST,
-        "/desk/large-file?repo=inbox&path=talk.mp4",
-    )
-    .json(&json!({"sha256": sha256, "size": BIG_SIZE}))
-    .send()
-    .await
-    .unwrap();
-    refused(ask, StatusCode::SERVICE_UNAVAILABLE, "large_files_off").await;
-    assert_eq!(
-        desk_write(&core, Method::PUT, "/desk/file?repo=inbox&path=big.bin")
-            .body(big)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
-
+async fn a_core_named_an_external_store_does_not_start_without_its_key() {
+    let (db, _, magpie) = env("large_files_no_key").await;
     let out = server::command(&db, &magpie)
         .args(["--large-files", "http://127.0.0.1:9/files"])
         .env_remove("LINA_LARGE_FILES_KEY_ID")
@@ -664,6 +611,7 @@ async fn the_core_lists_a_bucket_across_its_pages_and_deletes_an_object() {
             For::Machine,
             Bucket::Files,
             &sha256,
+            bytes.len() as u64,
             "application/octet-stream",
         );
         let mut req = reqwest::Client::new().put(up.url).body(bytes);
@@ -807,14 +755,7 @@ async fn the_removal_pass_removes_what_nothing_has_named_for_7_days() {
     written_ago(&home, &new_conv.join("a.txt"), 31);
     written_ago(&home, &new_conv.join("b.txt"), 1);
 
-    lina_core::removal::pass(
-        &store,
-        &home,
-        Some(&forge),
-        Some(&s3_client(&fake)),
-        unix_now(),
-    )
-    .await;
+    lina_core::removal::pass(&store, &home, Some(&forge), &s3_client(&fake), unix_now()).await;
 
     let mut kept = vec![committed, live_key, lately_key, fresh];
     kept.sort();
@@ -876,14 +817,7 @@ async fn the_removal_pass_removes_nothing_from_the_files_bucket_when_it_cannot_r
         .await
         .unwrap();
 
-    lina_core::removal::pass(
-        &store,
-        &home,
-        Some(&forge),
-        Some(&s3_client(&fake)),
-        unix_now(),
-    )
-    .await;
+    lina_core::removal::pass(&store, &home, Some(&forge), &s3_client(&fake), unix_now()).await;
 
     assert_eq!(fake.keys("files"), vec![old]);
     assert!(
@@ -919,12 +853,12 @@ async fn the_removal_pass_removes_nothing_on_a_day_a_repository_cannot_be_read()
     let path = staged_blob(&home, run);
     let lf = s3_client(&fake);
 
-    lina_core::removal::pass(&store, &home, Some(&forge), Some(&lf), unix_now()).await;
+    lina_core::removal::pass(&store, &home, Some(&forge), &lf, unix_now()).await;
     assert_eq!(fake.keys("files"), vec![old]);
     assert!(path.exists());
 
     init_repo(&forge_dir, "film", None);
-    lina_core::removal::pass(&store, &home, Some(&forge), Some(&lf), unix_now()).await;
+    lina_core::removal::pass(&store, &home, Some(&forge), &lf, unix_now()).await;
     assert!(fake.keys("files").is_empty());
     assert!(!path.exists());
 }
@@ -978,7 +912,13 @@ async fn a_real_stores_cors_answer_lets_the_app_upload_and_download() {
     let origin = var("LINA_TEST_APP_ORIGIN");
     let bytes = b"a CORS probe of lina-core's tests";
     let sha256 = lina_core::large_files::Sha256(Sha256::digest(bytes).into());
-    let upload = large_files.upload(For::App, Bucket::Files, &sha256, "text/plain");
+    let upload = large_files.upload(
+        For::App,
+        Bucket::Files,
+        &sha256,
+        bytes.len() as u64,
+        "text/plain",
+    );
     let client = reqwest::Client::new();
     let allowed = |resp: &reqwest::Response| {
         assert!(resp.status().is_success(), "{}", resp.status());
@@ -1028,7 +968,7 @@ async fn a_real_stores_cors_answer_lets_the_app_upload_and_download() {
         put = put.header(h, v);
     }
     allowed(&put.send().await.unwrap());
-    let download = large_files.download(For::App, Bucket::Files, &sha256);
+    let download = large_files.download(For::App, Bucket::Files, &sha256, "text/plain");
     allowed(
         &client
             .get(download.url)
