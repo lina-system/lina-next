@@ -1,5 +1,5 @@
-use lina_core::goals::{EndedBy, NewTodo, Source, TodoId};
-use lina_core::store::Store;
+use lina_core::goals::{self as cg, EndedBy, NewTodo, OpenedBy, Prepared, Source, TodoId};
+use lina_core::store::{AgentId, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -176,4 +176,105 @@ async fn reopening_a_closed_once_key_to_do_is_refused_while_another_open_to_do_h
     ok! { close_todo(&s, second, Some("done"), EndedBy::Person).await };
     let (st, item) = post_reopen(&core, first.0, Some(OWNER_ADDRESS)).await;
     eq! { (st, todo_row(&s, first).await), (200, ("open".into(), None, None)), "{item}" };
+}
+
+async fn assign(s: &Store, todo: TodoId, agent: &str) -> bool {
+    sh! { s, |tx| cg::todo_assign(tx, todo, &AgentId::new(agent)).await }
+}
+async fn prepare(s: &Store, todo: TodoId, by: &str, line: &str, needs: Option<&str>) -> bool {
+    let prepared = Prepared {
+        line,
+        file: None,
+        needs,
+    };
+    sh! { s, |tx| cg::todo_prepare(tx, todo, &AgentId::new(by), prepared).await }
+}
+async fn item_of(core: &Core, todo: TodoId) -> Value {
+    let path = format!("/goals/items/{}", todo.0);
+    let (st, item) = api_json(core, Method::GET, &path, Some(OWNER_ADDRESS), None).await;
+    eq! { st, 200, "{item}" };
+    item
+}
+/// What a prepare must leave alone: that the to-do is held, when its goal last changed, and the pushes made.
+async fn stand(s: &Store, todo: TodoId, goal: cg::GoalId) -> (bool, std::time::SystemTime, i64) {
+    let sql = "SELECT w.shown_at IS NULL, g.changed_at, (SELECT count(*) FROM public.pushes)
+        FROM goals.todos w JOIN goals.goals g ON g.goal_id = $2 WHERE w.todo_id = $1";
+    sh! { s, |tx| { let r = tx.query_one(sql, &[&todo.0, &goal.0]).await?; Ok((r.get(0), r.get(1), r.get(2))) } }
+}
+/// The record as the item reads it, with the time apart: it is the store's, and a whole number of seconds.
+fn record(item: &Value) -> Value {
+    let mut record = item["todo"]["prepared"].clone();
+    ok! { record["at"].is_i64(), "{item}" };
+    record.as_object_mut().unwrap().remove("at");
+    record
+}
+
+#[tokio::test]
+async fn an_item_reads_its_assigned_agent_and_prepared_record_and_keeps_the_agent_that_asked() {
+    let db = db_init("todo_prepared", &["alpha", "beta", "gamma"]);
+    let (s, magpie) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let todo = open_todo(&s, "alpha", new_todo(None, None, "Review the draft"))
+        .await
+        .unwrap();
+    let (core, _) = start_gated(&db, &magpie, "todo-prepared");
+    let plain = item_of(&core, todo).await;
+    eq! { (plain["todo"].get("assignedAgent"), plain["todo"].get("prepared")), (Some(&Value::Null), Some(&Value::Null)), "{plain}" };
+
+    let seq = cursor(&s).await;
+    ok! { assign(&s, todo, "beta").await };
+    ok! { !assign(&s, todo, "beta").await };
+    eq! { events_after(&s, seq).await, vec![("goals".to_owned(), "todo".to_owned(), todo.0.to_string())] };
+    ok! { prepare(&s, todo, "beta", "The draft is read.", Some("Your sign-off.")).await };
+    let read = item_of(&core, todo).await;
+    eq! { (&read["agent"], &read["todo"]["assignedAgent"]), (&json!("alpha"), &json!("beta")), "{read}" };
+    eq! { record(&read), json!({"line": "The draft is read.", "results": null, "needs": "Your sign-off.", "by": "beta"}), "{read}" };
+
+    ok! { prepare(&s, todo, "beta", "The draft is read twice.", None).await };
+    let replaced = item_of(&core, todo).await;
+    eq! { record(&replaced), json!({"line": "The draft is read twice.", "results": null, "needs": null, "by": "beta"}), "{replaced}" };
+
+    let seq = cursor(&s).await;
+    ok! { !prepare(&s, todo, "gamma", "Not mine.", None).await };
+    eq! { (item_of(&core, todo).await, events_after(&s, seq).await), (replaced.clone(), vec![]) };
+
+    ok! { assign(&s, todo, "gamma").await };
+    ok! { !prepare(&s, todo, "beta", "Too late.", None).await };
+    let handed = item_of(&core, todo).await;
+    eq! { (&handed["todo"]["assignedAgent"], &handed["agent"], record(&handed)), (&json!("gamma"), &json!("alpha"), record(&replaced)), "{handed}" };
+
+    let listed: Value = api_get(&core, "/goals/items?on_person=true").await.json().await.unwrap();
+    let entry = listed["items"].as_array().unwrap().iter().find(|i| i["id"] == json!(todo.0.to_string())).unwrap();
+    eq! { &entry["todo"], &handed["todo"] };
+}
+
+#[tokio::test]
+async fn a_prepare_leaves_a_held_to_do_that_went_ahead_held_and_wakes_nobody() {
+    let db = db_init("todo_prepared_held", &["alpha", "beta"]);
+    let (s, magpie) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let task = plan(&s, goal, &[new_task("Cut the wood", &[])]).await[0];
+    let options = ["Oak".to_owned(), "Pine".to_owned()];
+    let asked = NewTodo {
+        why: "The cut waits on it.",
+        recommend: "Oak",
+        options: &options,
+        judgement: true,
+        held: true,
+        opened_by: OpenedBy::Agent,
+        ..new_todo(Some(goal), Some(task), "Which wood?")
+    };
+    let todo = open_todo(&s, "alpha", asked).await.unwrap();
+    sh! { s, |tx| cg::went_ahead(tx, goal, todo, "Which wood?", "Oak", true).await };
+    let (core, _) = start_gated(&db, &magpie, "todo-prepared-held");
+    let before = item_of(&core, todo).await;
+    eq! { (&before["state"], &before["on_person"], &before["todo"]["went_ahead"]), (&json!("waiting"), &json!(false), &json!(true)), "{before}" };
+    let held = stand(&s, todo, goal).await;
+    eq! { held.0, true };
+
+    ok! { assign(&s, todo, "beta").await };
+    ok! { prepare(&s, todo, "beta", "The oak is priced.", None).await };
+    let after = item_of(&core, todo).await;
+    eq! { (&after["state"], &after["on_person"], &after["todo"]["went_ahead"], &after["todo"]["assignedAgent"]), (&json!("waiting"), &json!(false), &json!(true), &json!("beta")), "{after}" };
+    eq! { record(&after)["line"], json!("The oak is priced."), "{after}" };
+    eq! { stand(&s, todo, goal).await, held, "the to-do stays held, its goal unchanged and nothing pushed" };
 }
