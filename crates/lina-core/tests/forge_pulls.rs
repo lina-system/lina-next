@@ -109,8 +109,14 @@ impl Ctx {
         self.store.shared(w).await.unwrap()
     }
 
-    /// A forge holding the area repository `album`, its `main` at one commit, and a clone to push branches from.
     async fn setup(name: &str) -> Self {
+        Self::setup_hashed(name, "sha1").await
+    }
+
+    /// A forge holding the area repository `album`, its `main` at one commit, and a clone to push branches from. The
+    /// repositories name their objects by `hash`.
+    async fn setup_hashed(name: &str, hash: &str) -> Self {
+        let hashed = format!("--object-format={hash}");
         let database = support::database(&format!("pulls_{name}"));
         database.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
         let root = folder(name);
@@ -122,6 +128,7 @@ impl Ctx {
                 "init",
                 "--quiet",
                 "--bare",
+                &hashed,
                 "--initial-branch=main",
                 "album.git",
             ],
@@ -132,6 +139,7 @@ impl Ctx {
                 "init",
                 "--quiet",
                 "--bare",
+                &hashed,
                 "--initial-branch=main",
                 "stray.git",
             ],
@@ -340,6 +348,36 @@ async fn a_code_run_on_a_forge_area_repository_becomes_one_pull_request() {
     assert_eq!(review.note, ACCEPTED);
     assert_eq!((review.run, review.head.as_str()), (run, head.as_str()));
     assert_eq!(c.count("pull_requests").await, 1);
+}
+
+#[tokio::test]
+async fn a_repository_that_names_its_commits_by_sha_256_is_checked_like_any_other() {
+    let mut c = Ctx::setup_hashed("sha256", "sha256").await;
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let branch = format!("lina/{}", task.0);
+    let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
+    assert_eq!(head.len(), 64);
+    let run = c.run_ended(task, &head, Some(RESULT)).await;
+
+    c.drive().await;
+
+    let seen = c.seen(run).await;
+    assert_eq!(
+        (seen.state.as_str(), seen.cause.as_str()),
+        ("unverified", REVIEW)
+    );
+    let pr = c.pull_request(&seen.pull_request.unwrap()).await;
+    assert_eq!(
+        (pr.base.as_str(), pr.head.as_str()),
+        ("main", head.as_str())
+    );
+    let checks: Vec<_> = pr
+        .checks
+        .iter()
+        .map(|k| (k.run, k.name.as_str(), k.head.as_str(), k.passed))
+        .collect();
+    let green = |name| (run, name, head.as_str(), true);
+    assert_eq!(checks, [green("pushed"), green("changes"), green("merges")]);
 }
 
 #[tokio::test]
@@ -896,13 +934,11 @@ async fn the_core_opens_the_pull_request_by_itself_and_serves_it_and_the_branche
     }
 }
 
-fn bare(dir: &Path, repo: &str) {
+fn bare(dir: &Path, repo: &str, hash: &str) {
     fs::create_dir_all(dir).unwrap();
-    let name = format!("{repo}.git");
-    git(
-        dir,
-        &["init", "--quiet", "--bare", "--initial-branch=main", &name],
-    );
+    let (hashed, name) = (format!("--object-format={hash}"), format!("{repo}.git"));
+    let main = "--initial-branch=main";
+    git(dir, &["init", "--quiet", "--bare", &hashed, main, &name]);
 }
 
 /// A clone of `host`'s repository under `root`, to push to it from.
@@ -987,8 +1023,8 @@ async fn the_branches_of_a_named_repository_go_outside_and_a_branch_moved_there_
     let root = folder("sync");
     let (forge_dir, outside) = (root.join("forge"), root.join("outside"));
     for host in [&forge_dir, &outside] {
-        bare(host, "album");
-        bare(host, "notes");
+        bare(host, "album", "sha1");
+        bare(host, "notes", "sha1");
     }
     let album = clone_of(&root, &forge_dir, "album", "album");
     let notes = clone_of(&root, &forge_dir, "notes", "notes");
@@ -1021,4 +1057,25 @@ async fn the_branches_of_a_named_repository_go_outside_and_a_branch_moved_there_
     push(&album, "main", "e.txt", "made inside\n");
     sync.drive(&forge).await;
     assert_eq!(tip(&outside, "album", "main"), Some(outside_main));
+}
+
+#[tokio::test]
+async fn the_branches_of_a_sha_256_repository_go_outside() {
+    let root = folder("sync-sha256");
+    let (forge_dir, outside) = (root.join("forge"), root.join("outside"));
+    for host in [&forge_dir, &outside] {
+        bare(host, "album", "sha256");
+    }
+    let album = clone_of(&root, &forge_dir, "album", "album");
+    let main = push(&album, "main", "a.txt", "one\n");
+    assert_eq!(main.len(), 64);
+    let forge = Git::new(&forge_url(&forge_dir), &root.join("home"));
+    let address = forge_url(&outside);
+    let mut sync = OutsideSync::new(Some(&address), vec!["album".to_owned()], true)
+        .unwrap()
+        .unwrap();
+
+    sync.drive(&forge).await;
+
+    assert_eq!(tip(&outside, "album", "main"), Some(main));
 }

@@ -63,21 +63,20 @@ impl OutsideSync {
     }
 
     async fn copy(&mut self, forge: &Git, repo: &str) -> Result<(), ForgeError> {
-        let tips = forge.branches(repo).await?.tips;
-        if matches!(self.last.get(repo), Some(Last::Sent(sent)) if *sent == tips) {
+        let listed = forge.branches(repo).await?;
+        if matches!(self.last.get(repo), Some(Last::Sent(sent)) if *sent == listed.tips) {
             return Ok(());
         }
-        if !tips.is_empty() {
+        if !listed.tips.is_empty() {
             let scratch = ScratchDir::new(&forge.scratch).await?;
-            git(&scratch.0, &["init", "--quiet", "--bare", "repo"]).await?;
-            let dir = scratch.0.join("repo");
+            let dir = listed.scratch_repository(&scratch.0).await?;
             let (from, to) = (forge.url(repo), self.url.replace("{repo}", repo));
             let all = "refs/heads/*:refs/heads/*";
             git(&dir, &["fetch", "--quiet", "--no-tags", "--", &from, all]).await?;
             // Not forced: a branch the outside host moved by itself is left as it is there, and the pass says so.
             git(&dir, &["push", "--quiet", "--", &to, all]).await?;
         }
-        self.last.insert(repo.to_owned(), Last::Sent(tips));
+        self.last.insert(repo.to_owned(), Last::Sent(listed.tips));
         Ok(())
     }
 }

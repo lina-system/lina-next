@@ -208,6 +208,20 @@ pub struct Branches {
     pub tips: Vec<(String, String)>,
 }
 
+impl Branches {
+    /// An empty bare repository in `dir` to fetch the listed branches into. git refuses a fetch between repositories
+    /// that name their objects by different hashes, and the length of a tip is what a listing says of the hash.
+    async fn scratch_repository(&self, dir: &Path) -> Result<PathBuf, ForgeError> {
+        let format = if self.tips.iter().any(|(_, tip)| tip.len() == 64) {
+            "--object-format=sha256"
+        } else {
+            "--object-format=sha1"
+        };
+        git(dir, &["init", "--quiet", "--bare", format, "repo"]).await?;
+        Ok(dir.join("repo"))
+    }
+}
+
 pub struct Git {
     pub url: String,
     pub scratch: PathBuf,

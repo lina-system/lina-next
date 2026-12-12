@@ -114,8 +114,7 @@ async fn hooks(
     base: &str,
 ) -> Result<(Vec<Checked>, Option<&'static str>), ForgeError> {
     let scratch = ScratchDir::new(&forge.scratch).await?;
-    git(&scratch.0, &["init", "--quiet", "--bare", "repo"]).await?;
-    let dir = scratch.0.join("repo");
+    let dir = listed.scratch_repository(&scratch.0).await?;
     let held = |name: &str| listed.tips.iter().any(|(held, _)| held == name);
     let specs: Vec<String> = [(base, BASE_REF), (branch, BRANCH_REF)]
         .into_iter()
