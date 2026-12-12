@@ -5,6 +5,8 @@ mod opening;
 mod server;
 mod support;
 
+#[path = "goal_suite/answer_retry.rs"]
+mod answer_retry;
 #[path = "goal_suite/common.rs"]
 mod common;
 #[path = "goal_suite/goal.rs"]
